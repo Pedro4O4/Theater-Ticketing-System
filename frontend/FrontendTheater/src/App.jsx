@@ -1,4 +1,6 @@
 import { Routes, Route, Navigate } from "react-router-dom";
+import { ToastContainer } from 'react-toastify';
+import 'react-toastify/dist/ReactToastify.css';
 import Homepage from './homepagedesign/Homepage.jsx';
 import { AuthProvider } from "./auth/AuthContext";
 import { useState, useEffect } from "react";
@@ -22,10 +24,12 @@ import EventDetailsPage from "./components/Event Components/EventDetailPage.jsx"
 import './styles.css';
 import "./App.css";
 import UpdateProfilePage from "./components/UserComponent/UpdateProfilePage.jsx";
-import UserBookingPage from "./components/BookingComponent/UserBookingPage";
-import BookingDetails from "./components/BookingComponent/BookingDetails";
-import BookingTicketForm from "./components/BookingComponent/BookingTicketForm.jsx";
+import UserBookingPage from "./components/Booking Component/UserBookingPage";
+import BookingDetails from "./components/Booking Component/BookingDetails";
+import BookingTicketForm from "./components/Booking Component/BookingTicketForm.jsx";
+// Remove this line
 import './styles.css';
+
 function App() {
     const [loading, setLoading] = useState(true);
 
@@ -133,7 +137,7 @@ function App() {
                                     <BookingDetails />
                                 </ProtectedRoute>
                             } />
-                            <Route path="bookings/new/:eventId" element={
+                            <Route path="/bookings/new/:eventId" element={
                                 <ProtectedRoute requiredRole={["Standard User"]}>
                                     <BookingTicketForm />
                                 </ProtectedRoute>
@@ -152,6 +156,18 @@ function App() {
                     </Routes>
                 </div>
                 <Footer />
+                <ToastContainer
+                    position="top-right"
+                    autoClose={5000}
+                    hideProgressBar={false}
+                    newestOnTop
+                    closeOnClick
+                    rtl={false}
+                    pauseOnFocusLoss
+                    draggable
+                    pauseOnHover
+                    theme="dark classic"
+                />
             </div>
         </AuthProvider>
     );
