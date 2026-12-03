@@ -1,121 +1,49 @@
-# 🎟️ Event Tickets - Enterprise-Grade Ticketing Solution
+# Theater Ticketing System
 
-A sophisticated, full-stack event management and ticketing ecosystem engineered with stability and user experience at its core. This project leverages the modern capabilities of **Next.js** and **NestJS** to deliver a seamless, real-time booking experience with precision-engineered seat selection logic.
+A university project for publishing theater performances, reserving assigned seats,
+reviewing InstaPay receipts, issuing QR tickets, and checking tickets at the venue.
 
----
-
-## 🏛️ Technical Architecture
-
-The platform is designed as a modular monorepo, ensuring clear separation of concerns and robust scalability.
-
-### **Frontend Infrastructure** (`frontend-next`)
-- **Framework**: [Next.js 16+](https://nextjs.org/) (App Router Architecture)
-- **UI Engine**: [React 19](https://react.dev/) with [Tailwind CSS 4](https://tailwindcss.com/)
-- **Animation**: [Framer Motion](https://www.framer.com/motion/) for fluid interface transitions
-- **State & Logic**: [React Hook Form](https://react-hook-form.com/) & [Zod](https://zod.dev/) for rigorous validation
-- **Visualization**: [Recharts](https://recharts.org/) for business analytics
-
-### **Backend Infrastructure** (`backend-nest`)
-- **Framework**: [NestJS 11+](https://nestjs.com/) (Node.js Enterprise Framework)
-- **Database**: [MongoDB](https://www.mongodb.com/) with [Mongoose ODM](https://mongoosejs.com/)
-- **Security**: [Passport.js](http://www.passportjs.org/) & [JWT](https://jwt.io/) for encrypted session management
-- **Execution**: [TypeScript](https://www.typescriptlang.org/) for type-safe server-side logic
-
----
-
-## 🔥 Core Capabilities
-
-### 🎨 Theatrical Engine
-- **Infinite Layout Designer**: Build complex theater configurations with an intuitive interface.
-- **Sectional Management**: Support for tiered seating, including Balcony and Main Floor views.
-- **Dynamic Categorization**: Define Seat types (Standard, VIP, Premium, Wheelchair) with unique pricing.
-- **Real-time Availability**: Instant visual feedback on seat occupancy status.
-
-### 🍱 Event Ecosystem
-- **Comprehensive Lifecycle**: Manage events from creation through archival.
-- **Precision Pricing**: Configure varying price points based on seat categorization.
-- **Automated Notifications**: Transactional emails via Nodemailer for booking confirmations.
-- **QR Integration**: Seamless ticket verification via generated QR codes.
-
-### 📊 Administrative Suite
-- **Granular RBAC**: Role-Based Access Control (Standard User, Organizer, Administrator).
-- **Business Intelligence**: Rich analytics dashboards for event performance tracking.
-- **User Governance**: Centralized management of platform participants and roles.
-
----
-
-## 🚀 Deployment & Installation
-
-### **Prerequisites**
-- **Runtime**: Node.js 20+ (LTS recommended)
-- **Database**: MongoDB instance (Local or Atlas)
-- **Package Manager**: npm or yarn
-
-### **Quick Start Guide**
-
-1. **Repository Synchronization**
-   ```bash
-   git clone https://github.com/Pedro4O4/masr7.git
-   cd masr7
-   ```
-
-2. **Backend Configuration**
-   ```bash
-   cd backend-nest
-   npm install
-   # Configure environment variables (see below)
-   npm run start:dev
-   ```
-
-3. **Frontend Initialization**
-   ```bash
-   cd ../frontend-next
-   npm install
-   npm run dev
-   ```
-
-### **Environment Configuration**
-Configure the following in `backend-nest/.env`:
-```env
-MONGODB_URI=mongodb://localhost:27017/event-tickets
-JWT_SECRET=[YOUR_SECURE_SECRET]
-MAIL_HOST=[SMTP_SERVER]
-MAIL_USER=[SMTP_USER]
-MAIL_PASS=[SMTP_PASS]
+```mermaid
+flowchart LR
+    Browser --> Next["Next.js application"]
+    Next -->|"Same-origin /api/v1 proxy"| Nest["NestJS API"]
+    Nest --> Mongo[("MongoDB")]
+    Nest --> Gmail["Gmail API"]
 ```
 
----
+| Role | Main workflows |
+|---|---|
+| Standard User | Reserve seats, submit receipts, view QR tickets, request cancellation. |
+| Organizer | Configure performances, review bookings, manage cancellations, scan tickets for owned events. |
+| System Admin | Manage users and roles, maintain theater layouts, approve and manage events. |
+| Scanner | Scan tickets at the venue and view admission counts. |
 
-## 📂 Project Governance
+## Local setup
 
-```text
-├── backend-nest/          # Enterprise NestJS Server
-│   ├── src/
-│   │   ├── auth/          # Identity & Access Management
-│   │   ├── bookings/      # Transactional Logic
-│   │   ├── events/        # Lifecycle Management
-│   │   ├── theaters/      # Spatial Configuration
-│   │   └── mail/          # Communication Services
-│
-├── frontend-next/         # Modern Next.js Interface
-│   ├── src/
-│   │   ├── app/           # High-Performance Routing
-│   │   ├── components/    # Atomic UI components
-│   │   ├── services/      # API Interfacing Layer
-│   │   └── types/         # Domain Models
-```
+1. Clone `https://github.com/Pedro4O4/Theater-Ticketing-System.git`.
+2. Use Node.js 24 for the backend and Node.js 22 for the frontend. Install dependencies with `npm ci` in each package.
+3. Create local `.env` files from the package examples. Fill in `MONGODB_URI`, a randomly generated `JWT_SECRET` of at least 32 characters, and `CORS_ORIGINS=http://localhost:3000`. Set `API_UPSTREAM_URL=http://localhost:8000` in the frontend.
+4. Start MongoDB. Run `npm run start:dev` in `backend-nest` and `npm run dev` in `frontend-next`. Open `http://localhost:3000`.
+5. With Docker installed, `docker compose up --build` starts the three services and uses its own MongoDB database. Local email needs valid Gmail OAuth settings.
 
----
+Run `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` in
+both packages. Run `npm run test:integration` in `backend-nest` for the
+disposable MongoDB tests. See [verification](docs/SECURITY-HARDENING.md#phase-3-verification).
 
-## 🛡️ Security Posture
-- **JWT Authentication**: Stateless, secure sessions.
-- **Bcrypt Hashing**: Industry-standard password encryption.
-- **CORS Protection**: Controlled cross-origin resource sharing.
-- **Mongoose Validation**: Robust data integrity guards at the database level.
+## Azure deployment
 
----
+The workflows deploy the Next.js app to Azure Static Web Apps and NestJS to
+Azure App Service. Set the GitHub variable `API_UPSTREAM_URL` to the backend
+origin at build time and set the backend environment in App Service. Review the
+[rollout and migration steps](docs/SECURITY-HARDENING.md#phase-3-verification)
+before deploying both packages.
 
-## 📝 License & Contact
-This project is maintained for educational and professional demonstration purposes.
+## Known limitations
 
-Built with Precision by **Antigravity** 🚀
+- Authentication sessions expire after 30 minutes at most. Sign in again when prompted.
+- OTP and mail delivery depend on Gmail OAuth configuration and provider availability.
+- Rate-limit counters are process-local. OTP attempts are tracked in MongoDB.
+- Expired seats can take a cleanup cycle to become available. Some booking and administrative operations span multiple documents.
+- Deployment and capacity figures: TODO(me).
+
+[Architecture](docs/ARCHITECTURE.md) | [Security](SECURITY.md) | [Contributions](CONTRIBUTIONS.md)
