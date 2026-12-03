@@ -15,6 +15,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { UserRole } from '../users/schemas/user.schema';
+import { TheaterFieldsDto, TheaterSeatConfigDto } from './theater.dto';
 
 @Controller('api/v1/theater')
 export class TheatersController {
@@ -23,7 +24,7 @@ export class TheatersController {
     @Post()
     @UseGuards(JwtAuthGuard, RolesGuard)
     @Roles(UserRole.ADMIN, UserRole.ORGANIZER)
-    async create(@Body() createTheaterDto: any, @Req() req: any) {
+    async create(@Body() createTheaterDto: TheaterFieldsDto, @Req() req: any) {
         const data = await this.theatersService.create(createTheaterDto, req.user._id);
         return { success: true, data };
     }
@@ -43,7 +44,7 @@ export class TheatersController {
     @Put(':id')
     @UseGuards(JwtAuthGuard, RolesGuard)
     @Roles(UserRole.ADMIN, UserRole.ORGANIZER)
-    async update(@Param('id') id: string, @Body() updateTheaterDto: any, @Req() req: any) {
+    async update(@Param('id') id: string, @Body() updateTheaterDto: TheaterFieldsDto, @Req() req: any) {
         const data = await this.theatersService.update(id, updateTheaterDto, req.user);
         return { success: true, data };
     }
@@ -61,7 +62,7 @@ export class TheatersController {
     @Roles(UserRole.ADMIN, UserRole.ORGANIZER)
     async updateSeatConfig(
         @Param('id') id: string,
-        @Body('seatConfig') seatConfig: any[],
+        @Body() { seatConfig }: TheaterSeatConfigDto,
         @Req() req: any,
     ) {
         const data = await this.theatersService.updateSeatConfig(id, seatConfig, req.user);

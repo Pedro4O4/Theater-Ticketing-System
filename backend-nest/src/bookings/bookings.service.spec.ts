@@ -44,8 +44,10 @@ describe('BookingsService', () => {
     service = module.get<BookingsService>(BookingsService);
   });
 
-  it('should be defined', () => {
-    expect(service).toBeDefined();
+  it('rejects events with invalid dates', () => {
+    expect(() => (service as any).assertBookableEvent({
+      status: 'approved', date: new Date('invalid'),
+    })).toThrow('This event is no longer available for booking');
   });
 
   it('allows booking on the event date before its Cairo start time', () => {

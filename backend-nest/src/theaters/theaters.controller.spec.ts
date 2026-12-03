@@ -1,18 +1,11 @@
-import { Test, TestingModule } from '@nestjs/testing';
 import { TheatersController } from './theaters.controller';
+import { TheatersService } from './theaters.service';
 
 describe('TheatersController', () => {
-  let controller: TheatersController;
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [TheatersController],
-    }).compile();
-
-    controller = module.get<TheatersController>(TheatersController);
-  });
-
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+  it('forwards the active-only filter to the service', async () => {
+    const findAll = jest.fn().mockResolvedValue([]);
+    const controller = new TheatersController({ findAll } as unknown as TheatersService);
+    await expect(controller.findAll('true')).resolves.toEqual({ success: true, data: [], count: 0 });
+    expect(findAll).toHaveBeenCalledWith(true);
   });
 });

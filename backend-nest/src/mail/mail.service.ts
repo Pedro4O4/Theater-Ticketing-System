@@ -1,12 +1,13 @@
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { google, gmail_v1 } from 'googleapis';
+import { auth, gmail, gmail_v1 } from 'googleapis/build/src/apis/gmail';
 import nodemailer from 'nodemailer';
 
 const MAIL_BRAND = 'Taralally_Theater_Team';
 
 @Injectable()
 export class MailService {
+  private readonly logger = new Logger(MailService.name);
   private emailUser: string;
   private isConfigured: boolean = false;
   private gmail: gmail_v1.Gmail;
@@ -24,11 +25,10 @@ export class MailService {
     this.emailUser = this.configService.get<string>('EMAIL_USER')?.trim() || '';
 
     if (clientId && clientSecret && redirectUri && refreshToken && this.emailUser) {
-      const oauth2Client = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+      const oauth2Client = new auth.OAuth2(clientId, clientSecret, redirectUri);
       oauth2Client.setCredentials({ refresh_token: refreshToken });
-      this.gmail = google.gmail({ version: 'v1', auth: oauth2Client });
+      this.gmail = gmail({ version: 'v1', auth: oauth2Client });
       this.isConfigured = true;
-      console.log(`✅ Gmail API Service: Configured for ${this.emailUser}`);
     } else {
       const missing = [];
       if (!clientId) missing.push('GOOGLE_CLIENT_ID');
@@ -37,8 +37,8 @@ export class MailService {
       if (!refreshToken) missing.push('GOOGLE_REFRESH_TOKEN');
       if (!this.emailUser) missing.push('EMAIL_USER');
 
-      console.error(
-        `❌ Gmail API not configured properly. Missing variables: ${missing.join(', ')}`,
+      this.logger.warn(
+        `Gmail API is disabled. Missing settings: ${missing.join(', ')}`,
       );
     }
   }
@@ -213,11 +213,8 @@ export class MailService {
   private async sendMail(to: string, subject: string, html: string, text: string): Promise<void> {
     if (!this.isConfigured || !this.gmail) {
       const errorMsg = 'Email service not configured (check GOOGLE_* and EMAIL_USER env vars).';
-      console.error(`❌ ${errorMsg}`);
       throw new InternalServerErrorException(errorMsg);
     }
-
-    console.log('📧 Attempting to send email');
 
     try {
       const { message } = await this.mimeComposer.sendMail({
@@ -229,23 +226,16 @@ export class MailService {
       });
       const encodedMessage = (message as Buffer).toString('base64url');
 
-      console.log('✉️ Sending via Gmail API...');
-      const result = await this.gmail.users.messages.send({
+      await this.gmail.users.messages.send({
         userId: 'me',
         requestBody: {
           raw: encodedMessage,
         },
       });
 
-      console.log(`✅ Email sent successfully: ${result.data.id}`);
-    } catch (error: any) {
-      console.error('❌ Email sending failed:', error);
-      if (error.response?.data) {
-        console.error('API Error details:', JSON.stringify(error.response.data));
-      }
-      throw new InternalServerErrorException(
-        `Failed to send email: ${error.message || 'Unknown error'}`,
-      );
+    } catch {
+      this.logger.error('Gmail API send failed');
+      throw new InternalServerErrorException('Failed to send email');
     }
   }
 

@@ -2,8 +2,12 @@ import { Types } from 'mongoose';
 import { TicketingHarness, seat } from './support/ticketing-harness';
 import { UserRole } from '../src/users/schemas/user.schema';
 import { EventsService } from '../src/events/events.service';
+import { BookingsService } from '../src/bookings/bookings.service';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { hash } from 'bcryptjs';
+
+const validReceipt = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9XkAAAAASUVORK5CYII=';
 
 // Force a specific overlapping-read schedule, while keeping real Mongo queries/writes.
 function synchronizeReads(model: any, method: string, count: number) {
@@ -30,7 +34,7 @@ function synchronizeReads(model: any, method: string, count: number) {
 describe('Ticketing integration audit', () => {
   const h = new TicketingHarness();
   let f: Awaited<ReturnType<TicketingHarness['fixture']>>;
-  const auth = (user: any) => `Bearer ${h.token(user)}`;
+  const auth = (user: any) => `ticketing_session=${h.token(user)}`;
   const cleanup = () => (h.bookings as any).cleanupExpiredBookings();
   const freshEvent = () => h.model('Event').findById(f.eventId);
   const confirm = (b: any) => h.bookings.updateBookingStatus(b._id.toString(), 'confirmed', f.owner);
@@ -45,34 +49,38 @@ describe('Ticketing integration audit', () => {
       const password = 'Test-only-password-942!';
       await h.http().post('/api/v1/auth/register').send({ email, password, name: 'Journey User', phone: '01000000000' }).expect(201);
       const pending = await h.model('PendingRegistration').findOne({ email });
-      await h.http().post('/api/v1/auth/verify-registration').send({ email, otp: pending.otp }).expect(200);
+      expect(pending.otp).toMatch(/^[a-f0-9]{32}:[a-f0-9]{64}$/);
+      await h.http().post('/api/v1/auth/verify-registration').send({ email, otp: h.mail.sendVerificationOTP.mock.lastCall![1] }).expect(200);
       const login = await h.http().post('/api/v1/auth/login').send({ email, password }).expect(200);
-      const bearer = `Bearer ${login.body.data.token}`;
+      expect(login.body.data).not.toHaveProperty('token');
+      const bearer = (login.headers['set-cookie'] as unknown as string[])[0].split(';')[0];
+      expect(login.headers['set-cookie'][0]).toMatch(/HttpOnly.*SameSite=Lax/);
+      await h.http().get('/api/v1/user/profile').set('Cookie', bearer).expect(200);
       const selectedSeats = [seat(1), seat(1, 'balcony')];
-      const hold = await h.http().post('/api/v1/booking/hold-seats').set('Authorization', bearer).send({ eventId: f.eventId, seats: selectedSeats }).expect(201);
-      const created = await h.http().post('/api/v1/booking').set('Authorization', bearer).send({ eventId: f.eventId, selectedSeats, holdId: hold.body.data.holdId }).expect(201);
+      const hold = await h.http().post('/api/v1/booking/hold-seats').set('Cookie', bearer).send({ eventId: f.eventId, seats: selectedSeats }).expect(201);
+      const created = await h.http().post('/api/v1/booking').set('Cookie', bearer).send({ eventId: f.eventId, selectedSeats, holdId: hold.body.data.holdId }).expect(201);
       const id = created.body.data._id;
       expect(created.body.data.status).toBe('pending');
       await h.assertIntegrity(f.eventId);
       // A tiny valid PNG fixture, never an actual payment or customer receipt.
       const receipt = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9XkAAAAASUVORK5CYII=';
-      await h.http().post(`/api/v1/booking/${id}/receipt`).set('Authorization', bearer).send({ receiptBase64: receipt }).expect(201);
-      await h.http().patch(`/api/v1/booking/${id}/status`).set('Authorization', auth(f.owner)).send({ status: 'confirmed' }).expect(200);
-      const result = await h.http().get(`/api/v1/tickets/booking/${id}`).set('Authorization', bearer).expect(200);
+      await h.http().post(`/api/v1/booking/${id}/receipt`).set('Cookie', bearer).send({ receiptBase64: receipt }).expect(201);
+      await h.http().patch(`/api/v1/booking/${id}/status`).set('Cookie', auth(f.owner)).send({ status: 'confirmed' }).expect(200);
+      const result = await h.http().get(`/api/v1/tickets/booking/${id}`).set('Cookie', bearer).expect(200);
       expect(result.body.tickets).toHaveLength(2);
       expect(result.body.tickets[0].qrCodeImage).toMatch(/^data:image\/png;base64,/);
       await h.assertIntegrity(f.eventId);
-      const scanned = await h.http().post('/api/v1/tickets/scan').set('Authorization', auth(f.scanner)).send({ qrData: result.body.tickets[0].qrData, eventId: f.eventId, section: 'main' }).expect(201);
+      const scanned = await h.http().post('/api/v1/tickets/scan').set('Cookie', auth(f.scanner)).send({ qrData: h.qrCode(result.body.tickets[0]), eventId: f.eventId, section: 'main' }).expect(201);
       expect(scanned.body.isFree).toBe(true);
       const other = result.body.tickets[1];
-      await h.http().post(`/api/v1/booking/${id}/request-cancellation`).set('Authorization', bearer).send({ seatKeys: [`${other.section}-${other.seatRow}-${other.seatNumber}`], cancelAll: false }).expect(201);
-      await h.http().patch(`/api/v1/booking/${id}/approve-cancellation`).set('Authorization', auth(f.owner)).expect(200);
+      await h.http().post(`/api/v1/booking/${id}/request-cancellation`).set('Cookie', bearer).send({ seatKeys: [`${other.section}-${other.seatRow}-${other.seatNumber}`], cancelAll: false }).expect(201);
+      await h.http().patch(`/api/v1/booking/${id}/approve-cancellation`).set('Cookie', auth(f.owner)).expect(200);
       await h.assertIntegrity(f.eventId);
       expect(await h.model('Ticket').countDocuments({ bookingId: new Types.ObjectId(id) })).toBe(1);
     });
 
     test('FLOW-02 event creation persists organizer-selected timers and confirmation mode', async () => {
-      const result = await h.http().post('/api/v1/event').set('Authorization', auth(f.owner)).send({
+      const result = await h.http().post('/api/v1/event').set('Cookie', auth(f.owner)).send({
         title: 'New test event', description: 'Test', date: new Date(Date.now() + 86400000), location: 'Test',
         theater: f.theater._id, hasTheaterSeating: true, totalTickets: 14,
         requiresOrganizerApproval: false, paymentDeadlineMinutes: 90, seatHoldDeadlineMinutes: 120,
@@ -135,7 +143,7 @@ describe('Ticketing integration audit', () => {
 
       await h.http()
         .post('/api/v1/auth/logout')
-        .set('Authorization', auth(f.buyer))
+        .set('Cookie', auth(f.buyer))
         .expect(200);
 
       expect(await h.model('SeatHold').countDocuments({ userId: f.buyer._id })).toBe(0);
@@ -157,7 +165,7 @@ describe('Ticketing integration audit', () => {
 
     test('FLOW-10 an uploaded receipt survives expiry cleanup', async () => {
       const b = await h.book(f);
-      await h.bookings.uploadReceipt(b._id.toString(), f.buyer._id.toString(), 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9XkAAAAASUVORK5CYII=');
+      await h.bookings.uploadReceipt(b._id.toString(), f.buyer._id.toString(), validReceipt);
       await cleanup();
       expect(await h.model('Booking').countDocuments()).toBe(1);
       expect((await h.model('Booking').findById(b._id)).pendingExpiresAt).toBeNull();
@@ -167,25 +175,25 @@ describe('Ticketing integration audit', () => {
     test('FLOW-11 sequential repeat scan admits once', async () => {
       const b = await confirm(await h.book(f));
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
-      expect((await h.tickets.scanTicket(ticket.qrData, f.scanner._id.toString(), f.eventId, 'main')).isFree).toBe(true);
-      expect((await h.tickets.scanTicket(ticket.qrData, f.scanner._id.toString(), f.eventId, 'main')).isFree).toBe(false);
+      expect((await h.tickets.scanTicket(h.qrCode(ticket), f.scanner._id.toString(), f.eventId, 'main')).isFree).toBe(true);
+      expect((await h.tickets.scanTicket(h.qrCode(ticket), f.scanner._id.toString(), f.eventId, 'main')).isFree).toBe(false);
     });
 
     test('FLOW-12 supplied wrong event rejects scanning', async () => {
       const b = await confirm(await h.book(f));
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
-      await expect(h.tickets.scanTicket(ticket.qrData, f.scanner._id.toString(), new Types.ObjectId().toString(), 'main')).rejects.toThrow('not this event');
+      await expect(h.tickets.scanTicket(h.qrCode(ticket), f.scanner._id.toString(), new Types.ObjectId().toString(), 'main')).rejects.toThrow('not this event');
     });
 
     test('FLOW-12B entrance section is enforced without consuming the QR across scanner roles', async () => {
       const b = await confirm(await h.book(f, [seat(1, 'balcony')]));
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
       const scan = (user: any, section: string) => h.http().post('/api/v1/tickets/scan')
-        .set('Authorization', auth(user)).send({ qrData: ticket.qrData, eventId: f.eventId, section });
+        .set('Cookie', auth(user)).send({ qrData: h.qrCode(ticket), eventId: f.eventId, section });
       await scan(f.scanner, 'main').expect(400);
       expect((await h.model('Ticket').findById(ticket._id)).isScanned).toBe(false);
       expect((await scan(f.scanner, 'balcony').expect(201)).body.isFree).toBe(true);
-      const duplicate = await scan(f.owner, 'balcony').expect(201);
+      const duplicate = await scan(f.owner, 'balcony').expect(409);
       expect(duplicate.body.isFree).toBe(false);
       expect(duplicate.body.message).toMatch(/already scanned/i);
       await scan(f.owner, 'invalid').expect(400);
@@ -194,7 +202,7 @@ describe('Ticketing integration audit', () => {
 
     test('FLOW-12C unpaid booking blocks new holds and bookings until receipt upload', async () => {
       const b = await h.book(f, [seat(1)]);
-      const pending = await h.http().get('/api/v1/booking/my-bookings?unpaidOnly=true').set('Authorization', auth(f.buyer)).expect(200);
+      const pending = await h.http().get('/api/v1/booking/my-bookings?unpaidOnly=true').set('Cookie', auth(f.buyer)).expect(200);
       expect(pending.body.data).toHaveLength(1);
       expect(pending.body.data[0]._id).toBe(b._id.toString());
       expect(pending.body.data[0].status).toBe('pending');
@@ -203,12 +211,12 @@ describe('Ticketing integration audit', () => {
       const awaitingPayment = (await h.http().get(`/api/v1/booking/event/${f.eventId}/seats`).expect(200)).body.data;
       expect(awaitingPayment.seats.find((s: any) => s.section === 'main' && s.row === 'A' && s.seatNumber === 1))
         .toMatchObject({ isPending: true, isPaymentSubmitted: false });
-      await h.http().post('/api/v1/booking/hold-seats').set('Authorization', auth(f.buyer))
+      await h.http().post('/api/v1/booking/hold-seats').set('Cookie', auth(f.buyer))
         .send({ eventId: f.eventId, seats: [seat(2)] }).expect(409);
-      await h.http().post('/api/v1/booking').set('Authorization', auth(f.buyer))
+      await h.http().post('/api/v1/booking').set('Cookie', auth(f.buyer))
         .send({ eventId: f.eventId, selectedSeats: [seat(2)] }).expect(409);
-      await h.bookings.uploadReceipt(b._id.toString(), f.buyer._id.toString(), 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC0lEQVR42mP8/x8AAwMCAO+a9XkAAAAASUVORK5CYII=');
-      expect((await h.http().get('/api/v1/booking/my-bookings?unpaidOnly=true').set('Authorization', auth(f.buyer)).expect(200)).body.data).toEqual([]);
+      await h.bookings.uploadReceipt(b._id.toString(), f.buyer._id.toString(), validReceipt);
+      expect((await h.http().get('/api/v1/booking/my-bookings?unpaidOnly=true').set('Cookie', auth(f.buyer)).expect(200)).body.data).toEqual([]);
       const availability = await h.bookings.getAvailableSeats(f.eventId);
       expect(availability.seats.find((s: any) => s.section === 'main' && s.row === 'A' && s.seatNumber === 1)).toMatchObject({ isPending: true, isPaymentSubmitted: true });
       const submittedPayment = (await h.http().get(`/api/v1/booking/event/${f.eventId}/seats`).expect(200)).body.data;
@@ -226,26 +234,26 @@ describe('Ticketing integration audit', () => {
       const secondEventId = secondEvent._id.toString();
       const bearer = auth(f.buyer);
 
-      await h.http().post('/api/v1/booking/hold-seats').set('Authorization', bearer)
+      await h.http().post('/api/v1/booking/hold-seats').set('Cookie', bearer)
         .send({ eventId: f.eventId, seats: [seat(2)] }).expect(409);
-      const hold = await h.http().post('/api/v1/booking/hold-seats').set('Authorization', bearer)
+      const hold = await h.http().post('/api/v1/booking/hold-seats').set('Cookie', bearer)
         .send({ eventId: secondEventId, seats: [seat(1)] }).expect(201);
-      const secondBooking = await h.http().post('/api/v1/booking').set('Authorization', bearer)
+      const secondBooking = await h.http().post('/api/v1/booking').set('Cookie', bearer)
         .send({ eventId: secondEventId, selectedSeats: [seat(1)], holdId: hold.body.data.holdId }).expect(201);
 
       const unpaid = await h.http().get('/api/v1/booking/my-bookings?unpaidOnly=true')
-        .set('Authorization', bearer).expect(200);
+        .set('Cookie', bearer).expect(200);
       expect(unpaid.body.data).toHaveLength(2);
       expect(unpaid.body.data.map((booking: any) => String(booking.eventId)).sort())
         .toEqual([f.eventId, secondEventId].sort());
-      await h.http().post('/api/v1/booking').set('Authorization', bearer)
+      await h.http().post('/api/v1/booking').set('Cookie', bearer)
         .send({ eventId: secondEventId, selectedSeats: [seat(2)] }).expect(409);
 
-      await h.bookings.uploadReceipt(firstBooking._id.toString(), f.buyer._id.toString(), 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC0lEQVR42mP8/x8AAwMCAO+a9XkAAAAASUVORK5CYII=');
+      await h.bookings.uploadReceipt(firstBooking._id.toString(), f.buyer._id.toString(), validReceipt);
       const remaining = await h.http().get('/api/v1/booking/my-bookings?unpaidOnly=true')
-        .set('Authorization', bearer).expect(200);
+        .set('Cookie', bearer).expect(200);
       expect(remaining.body.data.map((booking: any) => String(booking._id))).toEqual([secondBooking.body.data._id]);
-      await h.http().post('/api/v1/booking/hold-seats').set('Authorization', bearer)
+      await h.http().post('/api/v1/booking/hold-seats').set('Cookie', bearer)
         .send({ eventId: f.eventId, seats: [seat(2)] }).expect(201);
       await h.assertIntegrity(f.eventId);
       await h.assertIntegrity(secondEventId);
@@ -290,7 +298,7 @@ describe('Ticketing integration audit', () => {
     });
 
     test('FLOW-18 a theater in use cannot be deleted', async () => {
-      await h.http().delete(`/api/v1/theater/${f.theater._id}`).set('Authorization', auth(f.admin)).expect(400);
+      await h.http().delete(`/api/v1/theater/${f.theater._id}`).set('Cookie', auth(f.admin)).expect(400);
     });
 
     test('FLOW-19 every sellable main/balcony chair has exactly one buyer and one QR', async () => {
@@ -348,7 +356,7 @@ describe('Ticketing integration audit', () => {
       expect(balconySeat).toMatchObject({ section: 'balcony', row: 'BALC-A' });
       const hold = await h.http()
         .post('/api/v1/booking/hold-seats')
-        .set('Authorization', auth(f.buyer))
+        .set('Cookie', auth(f.buyer))
         .send({
           eventId: f.eventId,
           seats: [{
@@ -367,6 +375,17 @@ describe('Ticketing integration audit', () => {
   });
 
   describe('Authorization and data exposure contracts', () => {
+    test.each([
+      ['buyer', 403, 403],
+      ['owner', 403, 200],
+      ['scanner', 403, 200],
+      ['admin', 200, 403],
+    ] as const)('role %s sees only its management and scan endpoints', async (role, usersStatus, statsStatus) => {
+      const cookie = auth(f[role]);
+      await h.http().get('/api/v1/user/all').set('Cookie', cookie).expect(usersStatus);
+      await h.http().get(`/api/v1/tickets/event/${f.eventId}/stats`).set('Cookie', cookie).expect(statsStatus);
+    });
+
     test.each(['booking', 'receipt', 'tickets', 'event-bookings', 'cancellations'] as const)('AUTH-01 stranger cannot read %s', async kind => {
       const b = await confirm(await h.book(f));
       await h.model('Booking').updateOne({ _id: b._id }, { instapayReceipt: 'private-test-receipt' });
@@ -375,34 +394,34 @@ describe('Ticketing integration audit', () => {
         tickets: `/api/v1/tickets/booking/${b._id}`, 'event-bookings': `/api/v1/booking/event/${f.eventId}/bookings`,
         cancellations: `/api/v1/booking/event/${f.eventId}/cancellation-requests`,
       };
-      await h.http().get(paths[kind]).set('Authorization', auth(f.stranger)).expect(403);
+      await h.http().get(paths[kind]).set('Cookie', auth(f.stranger)).expect(403);
     });
 
     test('AUTH-02 single ticket cannot be fetched by another customer', async () => {
       const b = await confirm(await h.book(f));
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
-      await h.http().get(`/api/v1/tickets/${ticket._id}`).set('Authorization', auth(f.stranger)).expect(403);
+      await h.http().get(`/api/v1/tickets/${ticket._id}`).set('Cookie', auth(f.stranger)).expect(403);
     });
 
     test('AUTH-03 unrelated organizer cannot list another event tickets', async () => {
       const other = await h.user(UserRole.ORGANIZER);
-      await h.http().get(`/api/v1/tickets/event/${f.eventId}`).set('Authorization', auth(other)).expect(403);
+      await h.http().get(`/api/v1/tickets/event/${f.eventId}`).set('Cookie', auth(other)).expect(403);
     });
 
     test('AUTH-04 unrelated organizer cannot scan another event', async () => {
       const other = await h.user(UserRole.ORGANIZER);
       const b = await confirm(await h.book(f));
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
-      await h.http().post('/api/v1/tickets/scan').set('Authorization', auth(other)).send({ qrData: ticket.qrData, section: 'main' }).expect(403);
+      await h.http().post('/api/v1/tickets/scan').set('Cookie', auth(other)).send({ qrData: h.qrCode(ticket), section: 'main' }).expect(403);
     });
 
     test('AUTH-05 standard user cannot edit theater', async () => {
-      await h.http().put(`/api/v1/theater/${f.theater._id}`).set('Authorization', auth(f.stranger)).send({ name: 'Unauthorized edit' }).expect(403);
+      await h.http().put(`/api/v1/theater/${f.theater._id}`).set('Cookie', auth(f.stranger)).send({ name: 'Unauthorized edit' }).expect(403);
     });
 
     test('AUTH-06 profile excludes password hash and active OTP', async () => {
       await h.model('User').updateOne({ _id: f.buyer._id }, { otp: '123456', otpExpires: new Date(Date.now() + 60000) });
-      const res = await h.http().get('/api/v1/user/profile').set('Authorization', auth(f.buyer)).expect(200);
+      const res = await h.http().get('/api/v1/user/profile').set('Cookie', auth(f.buyer)).expect(200);
       expect(res.body.data).not.toHaveProperty('password');
       expect(res.body.data).not.toHaveProperty('otp');
     });
@@ -410,7 +429,7 @@ describe('Ticketing integration audit', () => {
     test('AUTH-07 blocking a user invalidates an existing token', async () => {
       const token = auth(f.buyer);
       await h.model('User').updateOne({ _id: f.buyer._id }, { isBlocked: true });
-      const res = await h.http().get('/api/v1/user/profile').set('Authorization', token);
+      const res = await h.http().get('/api/v1/user/profile').set('Cookie', token);
       expect([401, 403]).toContain(res.status);
     });
 
@@ -424,73 +443,118 @@ describe('Ticketing integration audit', () => {
 
     test('AUTH-09 deletion OTP verification requires admin authorization', async () => {
       await h.model('Event').updateOne({ _id: f.eventId }, { otp: '123456', otpExpires: new Date(Date.now() + 60000) });
-      await h.http().post('/api/v1/event/verify-deletion-otp').set('Authorization', auth(f.stranger)).send({ eventId: f.eventId, otp: '123456' }).expect(403);
+      await h.http().post('/api/v1/event/verify-deletion-otp').set('Cookie', auth(f.stranger)).send({ eventId: f.eventId, otp: '123456' }).expect(403);
     });
 
     test('AUTH-10 organizer cannot self-approve event', async () => {
       await h.model('Event').updateOne({ _id: f.eventId }, { status: 'pending' });
-      await h.http().put(`/api/v1/event/${f.eventId}`).set('Authorization', auth(f.owner)).send({ status: 'approved' }).expect(403);
+      await h.http().put(`/api/v1/event/${f.eventId}`).set('Cookie', auth(f.owner)).send({ status: 'approved' }).expect(403);
     });
 
-    test('AUTH-11 reset password revokes the previous bearer token', async () => {
+    test('AUTH-11 reset password revokes the previous session', async () => {
       const token = auth(f.buyer);
       await h.http().post('/api/v1/auth/forget-password').send({ email: f.buyer.email }).expect(200);
       const user = await h.model('User').findById(f.buyer._id);
-      await h.http().post('/api/v1/auth/reset-password').send({ email: user.email, otp: user.otp, newPassword: 'New-test-password-123!' }).expect(200);
-      await h.http().get('/api/v1/user/profile').set('Authorization', token).expect(401);
+      await h.http().post('/api/v1/auth/reset-password').send({ email: user.email, otp: h.mail.sendPasswordResetOTP.mock.lastCall![1], newPassword: 'New-test-password-123!' }).expect(200);
+      await h.http().get('/api/v1/user/profile').set('Cookie', token).expect(401);
     });
 
     test('AUTH-12 reset OTP cannot activate an admin-created account', async () => {
-      await h.model('User').updateOne({ _id: f.buyer._id }, { requiresPasswordChange: true, isVerified: false });
       await h.http().post('/api/v1/auth/forget-password').send({ email: f.buyer.email }).expect(200);
+      await h.model('User').updateOne({ _id: f.buyer._id }, { requiresPasswordChange: true, isVerified: false });
       const user = await h.model('User').findById(f.buyer._id);
-      await h.http().post('/api/v1/auth/verify-activate').send({ email: user.email, otp: user.otp }).expect(400);
+      await h.http().post('/api/v1/auth/verify-activate').send({ email: user.email, otp: h.mail.sendPasswordResetOTP.mock.lastCall![1], newPassword: 'Disposable-password' }).expect(400);
     });
 
     test('AUTH-13 JWT must be valid and signed by this server', async () => {
       await h.http().get('/api/v1/user/profile').expect(401);
       await h.http().get('/api/v1/user/profile').set('Authorization', 'Bearer invalid-token').expect(401);
       const expired = h.jwt.sign({ sub: f.buyer._id.toString() }, { expiresIn: -10 });
-      await h.http().get('/api/v1/user/profile').set('Authorization', `Bearer ${expired}`).expect(401);
+      await h.http().get('/api/v1/user/profile').set('Cookie', `ticketing_session=${expired}`).expect(401);
     });
 
     test('AUTH-14 expired reset OTP is rejected', async () => {
       await h.model('User').updateOne({ _id: f.buyer._id }, { otp: '123456', otpExpires: new Date(0) });
       await h.http().post('/api/v1/auth/reset-password').send({ email: f.buyer.email, otp: '123456', newPassword: 'New-test-password-123!' }).expect(400);
     });
+
+    test('five wrong reset codes lock the challenge even when the real code is later supplied', async () => {
+      const email = f.buyer.email;
+      const reset = (otp: string) => h.http().post('/api/v1/auth/reset-password')
+        .send({ email, otp, newPassword: 'Disposable-password' });
+      await h.http().post('/api/v1/auth/forget-password').send({ email }).expect(200);
+      const valid = h.mail.sendPasswordResetOTP.mock.lastCall![1] as string;
+      const wrong = valid === '100000' ? '100001' : '100000';
+      for (let attempt = 0; attempt < 5; attempt++) await reset(wrong).expect(400);
+      await reset(valid).expect(400);
+    });
+
+    test('cookie-authenticated writes require the configured Origin', async () => {
+      await h.http().post('/api/v1/auth/logout').set('Origin', 'https://other.example')
+        .set('Cookie', auth(f.buyer)).expect(403);
+    });
+
+    test('managed account activation binds the temporary password, chosen password and OTP', async () => {
+      const currentPassword = 'Fixture-temporary-password';
+      const newPassword = 'Fixture-replacement-password';
+      const email = f.buyer.email;
+      await h.model('User').updateOne({ _id: f.buyer._id }, {
+        password: await hash(currentPassword, 4), isVerified: false, requiresPasswordChange: true,
+      });
+      await h.http().post('/api/v1/auth/submit-password')
+        .send({ email, currentPassword: 'Invalid-fixture-password', newPassword }).expect(401);
+      await h.http().post('/api/v1/auth/submit-password')
+        .send({ email, currentPassword, newPassword }).expect(200);
+      const otp = h.mail.sendVerificationOTP.mock.lastCall![1];
+      await h.http().post('/api/v1/auth/verify-activate')
+        .send({ email, otp, newPassword: 'Different-fixture-password' }).expect(400);
+      const activated = await h.http().post('/api/v1/auth/verify-activate')
+        .send({ email, otp, newPassword }).expect(200);
+      expect(activated.body.data).not.toHaveProperty('token');
+      await h.http().post('/api/v1/auth/verify-activate').send({ email, otp, newPassword }).expect(400);
+    });
+
+    test('reconciliation releases capacity when MongoDB already removed the hold', async () => {
+      const hold = await h.bookings.holdSeats(f.eventId, [seat(1)], f.buyer._id.toString());
+      await h.model('SeatHold').deleteOne({ _id: hold.holdId });
+      await cleanup();
+      await cleanup();
+      await h.assertIntegrity(f.eventId);
+      expect((await freshEvent()).remainingTickets).toBe(f.event.totalTickets);
+    });
   });
 
   describe('Input and state-transition contracts', () => {
     test.each([seat(99), seat(6, 'main', 'B'), seat(5, 'main', 'B')])('STATE-01 cannot hold unavailable or nonexistent seat %j', async s => {
-      await h.http().post('/api/v1/booking/hold-seats').set('Authorization', auth(f.buyer)).send({ eventId: f.eventId, seats: [s] }).expect(400);
+      await h.http().post('/api/v1/booking/hold-seats').set('Cookie', auth(f.buyer)).send({ eventId: f.eventId, seats: [s] }).expect(400);
     });
 
     test.each([seat(99), seat(6, 'main', 'B'), seat(5, 'main', 'B')])('STATE-02 cannot directly book unavailable or nonexistent seat %j', async s => {
-      await h.http().post('/api/v1/booking').set('Authorization', auth(f.buyer)).send({ eventId: f.eventId, selectedSeats: [s] }).expect(400);
+      await h.http().post('/api/v1/booking').set('Cookie', auth(f.buyer)).send({ eventId: f.eventId, selectedSeats: [s] }).expect(400);
     });
 
     test('STATE-03 duplicate seat entries must be rejected', async () => {
-      await h.http().post('/api/v1/booking').set('Authorization', auth(f.buyer)).send({ eventId: f.eventId, selectedSeats: [seat(), seat()] }).expect(400);
+      await h.http().post('/api/v1/booking').set('Cookie', auth(f.buyer)).send({ eventId: f.eventId, selectedSeats: [seat(), seat()] }).expect(400);
     });
 
     test('STATE-04 theater booking cannot omit selected seats', async () => {
-      await h.http().post('/api/v1/booking').set('Authorization', auth(f.buyer)).send({ eventId: f.eventId, numberOfTickets: 1 }).expect(400);
+      await h.http().post('/api/v1/booking').set('Cookie', auth(f.buyer)).send({ eventId: f.eventId, numberOfTickets: 1 }).expect(400);
     });
 
     test.each(['pending', 'declined', 'expired'])('STATE-05 %s event cannot be booked', async status => {
       await h.model('Event').updateOne({ _id: f.eventId }, status === 'expired' ? { date: new Date(0) } : { status });
-      await h.http().post('/api/v1/booking').set('Authorization', auth(f.buyer)).send({ eventId: f.eventId, selectedSeats: [seat()] }).expect(400);
+      await h.http().post('/api/v1/booking').set('Cookie', auth(f.buyer)).send({ eventId: f.eventId, selectedSeats: [seat()] }).expect(400);
     });
 
     test('STATE-06 receipt body must actually be a supported image', async () => {
       const b = await h.book(f);
-      await h.http().post(`/api/v1/booking/${b._id}/receipt`).set('Authorization', auth(f.buyer)).send({ receiptBase64: 'not-an-image' }).expect(400);
+      await h.http().post(`/api/v1/booking/${b._id}/receipt`).set('Cookie', auth(f.buyer)).send({ receiptBase64: 'not-an-image' }).expect(400);
     });
 
     test('STATE-07 expired booking cannot upload a receipt before the cleanup tick', async () => {
       const b = await h.book(f);
       await h.model('Booking').updateOne({ _id: b._id }, { pendingExpiresAt: new Date(0) });
-      await h.http().post(`/api/v1/booking/${b._id}/receipt`).set('Authorization', auth(f.buyer)).send({ receiptBase64: 'test' }).expect(400);
+      await h.http().post(`/api/v1/booking/${b._id}/receipt`).set('Cookie', auth(f.buyer)).send({ receiptBase64: 'test' }).expect(400);
     });
 
     test('STATE-08 rejecting a booking twice cannot increase capacity twice', async () => {
@@ -523,7 +587,7 @@ describe('Ticketing integration audit', () => {
     test('STATE-12 cancel-all preserves an already scanned seat', async () => {
       const b = await confirm(await h.book(f, [seat(1), seat(2)]));
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
-      await h.tickets.scanTicket(ticket.qrData, f.scanner._id.toString(), f.eventId, 'main');
+      await h.tickets.scanTicket(h.qrCode(ticket), f.scanner._id.toString(), f.eventId, 'main');
       await h.bookings.requestCancellation(b._id.toString(), f.buyer._id.toString(), [], true, '');
       await h.bookings.approveCancellation(b._id.toString(), f.owner);
       expect(await h.model('Ticket').countDocuments({ _id: ticket._id, isScanned: true })).toBe(1);
@@ -552,12 +616,12 @@ describe('Ticketing integration audit', () => {
     });
 
     test('STATE-16 missing attendee data is rejected by the API', async () => {
-      await h.http().post('/api/v1/booking').set('Authorization', auth(f.buyer)).send({ eventId: f.eventId, selectedSeats: [{ row: 'A', seatNumber: 1, section: 'main' }] }).expect(400);
+      await h.http().post('/api/v1/booking').set('Cookie', auth(f.buyer)).send({ eventId: f.eventId, selectedSeats: [{ row: 'A', seatNumber: 1, section: 'main' }] }).expect(400);
     });
 
     test('STATE-17 fractional ticket quantities are rejected', async () => {
       await h.model('Event').updateOne({ _id: f.eventId }, { hasTheaterSeating: false });
-      await h.http().post('/api/v1/booking').set('Authorization', auth(f.buyer)).send({ eventId: f.eventId, numberOfTickets: 1.5 }).expect(400);
+      await h.http().post('/api/v1/booking').set('Cookie', auth(f.buyer)).send({ eventId: f.eventId, numberOfTickets: 1.5 }).expect(400);
     });
 
     test('STATE-18 pending bookings and holds are not counted as earned revenue', async () => {
@@ -623,8 +687,10 @@ describe('Ticketing integration audit', () => {
       const b = await confirm(await h.book(f));
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
       synchronizeReads(h.model('Ticket'), 'findOne', 2);
-      const scans = await Promise.all([h.tickets.scanTicket(ticket.qrData, f.scanner._id.toString(), f.eventId, 'main'), h.tickets.scanTicket(ticket.qrData, f.owner._id.toString(), f.eventId, 'main')]);
-      expect(scans.filter(s => s.isFree)).toHaveLength(1);
+      const scans = await Promise.all([f.scanner, f.owner].map(user => h.http()
+        .post('/api/v1/tickets/scan').set('Cookie', auth(user))
+        .send({ qrData: h.qrCode(ticket), eventId: f.eventId, section: 'main' })));
+      expect(scans.map(scan => scan.status).sort()).toEqual([201, 409]);
     });
 
     test('RACE-04 concurrent lazy QR generation cannot duplicate a seat ticket', async () => {
@@ -647,7 +713,11 @@ describe('Ticketing integration audit', () => {
       const b = await h.book(f);
       await h.model('Booking').updateOne({ _id: b._id }, { pendingExpiresAt: new Date(0) });
       synchronizeReads(h.model('Booking'), 'find', 2);
-      await Promise.all([cleanup(), cleanup()]);
+      const otherWorker = new BookingsService(
+        h.model('Booking'), h.model('SeatHold'), h.model('Event'), h.model('Theater'),
+        h.model('User'), h.tickets,
+      );
+      await Promise.all([cleanup(), (otherWorker as any).cleanupExpiredBookings()]);
       await h.assertIntegrity(f.eventId);
     });
 
@@ -657,7 +727,7 @@ describe('Ticketing integration audit', () => {
       await h.model('Ticket').deleteOne({ _id: tickets[1]._id });
       const repaired = await h.tickets.getTicketsByBooking(b._id.toString());
       expect(repaired).toHaveLength(2);
-      expect(repaired.some(t => t.qrData === tickets[0].qrData)).toBe(true);
+      expect(repaired.some(t => t.qrCodeImage === tickets[0].qrCodeImage)).toBe(true);
       await h.assertIntegrity(f.eventId);
     });
 

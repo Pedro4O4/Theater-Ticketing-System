@@ -15,6 +15,7 @@ const SetPasswordContent = () => {
 
     const [step, setStep] = useState<Step>('password');
     const [email, setEmail] = useState('');
+    const [currentPassword, setCurrentPassword] = useState('');
     const [newPassword, setNewPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
     const [otp, setOtp] = useState<string[]>(['', '', '', '', '', '']);
@@ -72,10 +73,12 @@ const SetPasswordContent = () => {
             setLoading(true);
             const response = await api.post('/auth/submit-password', {
                 email,
+                currentPassword,
                 newPassword
             });
 
             if (response.data.success) {
+                setCurrentPassword('');
                 toast.success('Password saved! Please verify with OTP.');
                 setStep('otp');
             }
@@ -101,7 +104,8 @@ const SetPasswordContent = () => {
             setLoading(true);
             const response = await api.post('/auth/verify-activate', {
                 email,
-                otp: otpString
+                otp: otpString,
+                newPassword
             });
 
             if (response.data.success) {
@@ -120,7 +124,6 @@ const SetPasswordContent = () => {
                 }, 1000);
             }
         } catch (err: any) {
-            console.error('Error verifying OTP:', err);
             setError(err.response?.data?.message || 'Invalid or expired OTP');
         } finally {
             setLoading(false);
@@ -160,6 +163,19 @@ const SetPasswordContent = () => {
                 {step === 'password' ? (
                     <form onSubmit={handleSubmitPassword} autoComplete="on">
                         <input type="hidden" name="email" value={email} autoComplete="username" />
+
+                        <div className="form-group">
+                            <label className="form-label" htmlFor="current-password">Temporary password</label>
+                            <input
+                                id="current-password"
+                                type="password"
+                                className="form-input"
+                                autoComplete="current-password"
+                                value={currentPassword}
+                                onChange={(event) => setCurrentPassword(event.target.value)}
+                                required
+                            />
+                        </div>
 
                         <div className="form-group">
                             <label className="form-label">

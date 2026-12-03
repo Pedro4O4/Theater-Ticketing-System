@@ -3,6 +3,11 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const appRoot = path.dirname(fileURLToPath(import.meta.url));
+const upstream = new URL(process.env.API_UPSTREAM_URL || "http://localhost:8000");
+if (!["http:", "https:"].includes(upstream.protocol) || upstream.username ||
+    upstream.password || upstream.pathname !== "/" || upstream.search || upstream.hash) {
+  throw new Error("API_UPSTREAM_URL must be an HTTP(S) origin");
+}
 
 const securityHeaders = [
   {
@@ -20,6 +25,12 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  async rewrites() {
+    return [
+      { source: "/api/v1/:path*", destination: `${upstream.origin}/api/v1/:path*` },
+      { source: "/uploads/:path*", destination: `${upstream.origin}/uploads/:path*` },
+    ];
+  },
   turbopack: {
     root: appRoot,
   },

@@ -8,6 +8,8 @@ import { Connection, Model, Types } from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server-core';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
+import os from 'node:os';
+import qrcode from 'qrcode';
 import { AuthController } from '../../src/auth/auth.controller';
 import { AuthService } from '../../src/auth/auth.service';
 import { JwtStrategy } from '../../src/auth/jwt.strategy';
@@ -29,6 +31,10 @@ import { Ticket, TicketSchema } from '../../src/tickets/schemas/ticket.schema';
 import { UsersController } from '../../src/users/users.controller';
 import { UsersService } from '../../src/users/users.service';
 import { User, UserSchema, UserRole } from '../../src/users/schemas/user.schema';
+import { configureHttp } from '../../src/config/http';
+
+export const TEST_ORIGIN = 'http://localhost:3000';
+const renderQr = qrcode.toDataURL.bind(qrcode);
 
 export const schemas = [
   { name: User.name, schema: UserSchema },
@@ -62,6 +68,7 @@ export class TicketingHarness {
   bookings: BookingsService;
   tickets: TicketsService;
   jwt: JwtService;
+  private qrCodes = new Map<string, string>();
   mail = {
     sendVerificationOTP: jest.fn().mockResolvedValue(undefined),
     sendPasswordResetOTP: jest.fn().mockResolvedValue(undefined),
@@ -78,7 +85,10 @@ export class TicketingHarness {
       await this.mongo.start();
       const fixture = await Test.createTestingModule({
         imports: [
-          MongooseModule.forRoot(this.mongo.getUri('ticketing_integration')),
+          MongooseModule.forRoot(this.mongo.getUri('ticketing_integration'), {
+            runtimeAdapters: { os },
+            retryAttempts: 1,
+          }),
           MongooseModule.forFeature(schemas),
           PassportModule,
           JwtModule.register({ secret: 'isolated-integration-test-secret', signOptions: { expiresIn: '1h' } }),
@@ -86,17 +96,20 @@ export class TicketingHarness {
         controllers: [AuthController, UsersController, EventsController, TheatersController, BookingsController, TicketsController],
         providers: [
           AuthService, UsersService, EventsService, TheatersService, BookingsService, TicketsService, JwtStrategy,
-          { provide: ConfigService, useValue: new ConfigService({ JWT_SECRET: 'isolated-integration-test-secret' }) },
+          { provide: ConfigService, useValue: new ConfigService({
+            JWT_SECRET: 'isolated-integration-test-secret',
+            CORS_ORIGINS: TEST_ORIGIN,
+          }) },
           { provide: MailService, useValue: this.mail },
         ],
       }).compile();
-      this.app = fixture.createNestApplication({ logger: false });
+      this.app = fixture.createNestApplication({ logger: false, bodyParser: false });
       this.bookings = fixture.get(BookingsService);
       this.tickets = fixture.get(TicketsService);
       this.jwt = fixture.get(JwtService);
       // Drive expiry explicitly; the production interval otherwise leaks at shutdown.
       jest.spyOn(this.bookings, 'onModuleInit').mockImplementation(() => undefined);
-      this.app.enableCors({ origin: true, credentials: true });
+      configureHttp(this.app);
       await this.app.init();
       this.connection = fixture.get(getConnectionToken());
       for (const { name } of schemas) {
@@ -113,6 +126,12 @@ export class TicketingHarness {
   }
 
   async reset() {
+    this.qrCodes.clear();
+    jest.spyOn(qrcode, 'toDataURL').mockImplementation((async (text: string, options: Parameters<typeof renderQr>[1]) => {
+      const image = await renderQr(text, options as qrcode.QRCodeToDataURLOptions);
+      this.qrCodes.set(image, text);
+      return image;
+    }) as typeof qrcode.toDataURL);
     for (const { name } of schemas) {
       await this.model(name).deleteMany({});
     }
@@ -123,7 +142,13 @@ export class TicketingHarness {
     await this.mongo?.stop();
   }
 
-  http() { return request(this.app.getHttpServer()); }
+  http() { return request.agent(this.app.getHttpServer()).set('Origin', TEST_ORIGIN); }
+
+  qrCode(ticket: { qrCodeImage: string }) {
+    const code = this.qrCodes.get(ticket.qrCodeImage);
+    if (!code) throw new Error('QR was not generated in this test');
+    return code;
+  }
 
   token(user: any) { return this.jwt.sign({ sub: user._id.toString(), role: user.role }); }
 
@@ -168,7 +193,7 @@ export class TicketingHarness {
   async assertIntegrity(eventId: string) {
     const event = await this.model(Event.name).findById(eventId).lean();
     const bookings = await this.model(Booking.name).find({ eventId, status: { $in: ['pending', 'confirmed'] } }).lean();
-    const tickets = await this.model(Ticket.name).find({ eventId: new Types.ObjectId(eventId) }).lean();
+    const tickets = await this.model(Ticket.name).find({ eventId: new Types.ObjectId(eventId) }).select('+qrData').lean();
     const holds = await this.model(SeatHold.name).find({ eventId }).lean();
     const key = (s: any) => `${s.section || 'main'}-${s.row ?? s.seatRow}-${s.seatNumber}`;
     const occupied = event.bookedSeats.map(key);

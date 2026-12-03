@@ -18,6 +18,7 @@ import { Roles } from '../auth/roles.decorator';
 import { UserRole } from './schemas/user.schema';
 import { EventsService } from '../events/events.service';
 import { BookingsService } from '../bookings/bookings.service';
+import { BlockUserDto, CreateManagedUserDto, UpdateLanguageDto, UpdateProfileDto, UpdateRoleDto } from './user.dto';
 
 @Controller('api/v1/user')
 export class UsersController {
@@ -36,7 +37,7 @@ export class UsersController {
 
     @Put('profile')
     @UseGuards(JwtAuthGuard)
-    async updateProfile(@Req() req: any, @Body() updateDto: any) {
+    async updateProfile(@Req() req: any, @Body() updateDto: UpdateProfileDto) {
         const updated = await this.usersService.updateProfile(req.user._id, updateDto);
         const data = this.usersService.toPublicUser(updated);
         return { success: true, data };
@@ -61,7 +62,7 @@ export class UsersController {
     // User: Get my bookings
     @Put('language')
     @UseGuards(JwtAuthGuard)
-    async updateLanguage(@Req() req: any, @Body('language') language: 'en' | 'ar') {
+    async updateLanguage(@Req() req: any, @Body() { language }: UpdateLanguageDto) {
         const data = await this.usersService.updateLanguage(req.user._id, language);
         return { success: true, data };
     }
@@ -86,7 +87,7 @@ export class UsersController {
     @Post('create')
     @UseGuards(JwtAuthGuard, RolesGuard)
     @Roles(UserRole.ADMIN)
-    async createUser(@Body() createUserDto: any) {
+    async createUser(@Body() createUserDto: CreateManagedUserDto) {
         const data = await this.usersService.createUserByAdmin(createUserDto);
         return {
             success: true,
@@ -105,14 +106,14 @@ export class UsersController {
     @UseGuards(JwtAuthGuard, RolesGuard)
     @Roles(UserRole.ADMIN)
     async findOne(@Param('id') id: string) {
-        const data = await this.usersService.findById(id);
+        const data = await this.usersService.findPublicById(id);
         return { success: true, data };
     }
 
     @Put(':id/role')
     @UseGuards(JwtAuthGuard, RolesGuard)
     @Roles(UserRole.ADMIN)
-    async updateRole(@Param('id') id: string, @Body('role') role: string) {
+    async updateRole(@Param('id') id: string, @Body() { role }: UpdateRoleDto) {
         const data = await this.usersService.updateRole(id, role);
         return { success: true, data };
     }
@@ -120,7 +121,7 @@ export class UsersController {
     @Put(':id/block')
     @UseGuards(JwtAuthGuard, RolesGuard)
     @Roles(UserRole.ADMIN)
-    async blockUser(@Param('id') id: string, @Body('isBlocked') isBlocked: boolean) {
+    async blockUser(@Param('id') id: string, @Body() { isBlocked }: BlockUserDto) {
         const data = await this.usersService.blockUser(id, isBlocked);
         return {
             success: true,

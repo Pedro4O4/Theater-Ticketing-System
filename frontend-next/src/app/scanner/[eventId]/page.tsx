@@ -146,7 +146,9 @@ const ScannerEventPage = () => {
 
     const handleScan = async (qrData: string) => {
         try {
-            const res = await api.post('/tickets/scan', { qrData, eventId, section: scanSection });
+            const res = await api.post('/tickets/scan', { qrData, eventId, section: scanSection }, {
+                validateStatus: (status) => status === 201 || status === 409,
+            });
             const result: ScanResult = res.data;
             setScanResult(result);
             setScanHistory(prev => [result, ...prev.slice(0, 19)]);
