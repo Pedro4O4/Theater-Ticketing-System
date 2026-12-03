@@ -1,0 +1,11 @@
+.env
+.env.*
+.idea
+.git
+node_modules
+dist
+coverage
+local-tools
+uploads
+*.log
+*.tsbuildinfo
