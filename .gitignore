@@ -63,7 +63,9 @@ node_modules/
 # dotenv environment variables file
 .env
 .env.*
-!.env.production
+!.env.example
+.idea/
+uploads/
 
 # Build output
 dist/
