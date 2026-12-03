@@ -3,6 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Error as MongooseError, Model } from 'mongoose';
 import { Theater, TheaterDocument } from './schemas/theater.schema';
 import { UserRole } from '../users/schemas/user.schema';
+import { assertImageReference } from '../config/image-data';
 
 @Injectable()
 export class TheatersService {
@@ -42,6 +43,7 @@ export class TheatersService {
 
     async create(createTheaterDto: any, userId: string): Promise<TheaterDocument> {
         const { name, description, layout, seatConfig, image } = createTheaterDto;
+        assertImageReference(image);
 
         if (!name || !layout?.mainFloor?.rows || !layout?.mainFloor?.seatsPerRow) {
             throw new BadRequestException('Name, rows, and seatsPerRow are required');
@@ -137,6 +139,7 @@ export class TheatersService {
         this.assertTheaterManager(theater, user);
 
         const { name, description, layout, seatConfig, isActive, image } = updateDto;
+        assertImageReference(image);
 
         if (name) theater.name = name;
         if (description !== undefined) theater.description = description;

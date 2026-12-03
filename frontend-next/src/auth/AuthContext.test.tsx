@@ -43,11 +43,12 @@ describe('AuthProvider integration', () => {
         apiMocks.clearStoredAuth.mockReset();
     });
 
-    it('restores a valid bearer session even when the legacy flag is absent', async () => {
-        localStorage.setItem('token', 'valid-token');
+    it('restores the cookie session after discarding legacy browser credentials', async () => {
+        localStorage.setItem('token', 'old-browser-session');
         apiMocks.get.mockResolvedValue({ data: { success: true, data: user } });
 
         render(<AuthProvider><Probe /></AuthProvider>);
+        expect(localStorage.getItem('token')).toBeNull();
 
         expect(await screen.findByTestId('user')).toHaveTextContent(user.email);
         expect(screen.getByTestId('authenticated')).toHaveTextContent('true');
@@ -55,7 +56,6 @@ describe('AuthProvider integration', () => {
     });
 
     it('drops protected UI state when the shared API layer reports session expiry', async () => {
-        localStorage.setItem('token', 'valid-token');
         apiMocks.get.mockResolvedValue({ data: { success: true, data: user } });
 
         render(<AuthProvider><Probe /></AuthProvider>);
@@ -66,8 +66,7 @@ describe('AuthProvider integration', () => {
         expect(screen.getByTestId('authenticated')).toHaveTextContent('false');
     });
 
-    it('always clears local UI state when server logout is unavailable', async () => {
-        localStorage.setItem('token', 'expired-token');
+    it('keeps the session visible when server logout is unavailable', async () => {
         apiMocks.get.mockResolvedValue({ data: { success: true, data: user } });
         apiMocks.post.mockRejectedValue({ response: { data: { message: 'expired' } } });
         const actor = userEvent.setup();
@@ -76,7 +75,7 @@ describe('AuthProvider integration', () => {
         await screen.findByText(user.email);
         await actor.click(screen.getByRole('button', { name: 'Log out' }));
 
-        await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('none'));
-        expect(apiMocks.clearStoredAuth).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('user')).toHaveTextContent(user.email);
+        expect(apiMocks.clearStoredAuth).not.toHaveBeenCalled();
     });
 });

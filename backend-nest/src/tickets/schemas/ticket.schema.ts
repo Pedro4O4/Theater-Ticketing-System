@@ -43,8 +43,8 @@ export class Ticket {
   seatLabel: string;
 
   // QR code
-  @Prop({ required: true })
-  qrData: string; // unique identifier encoded in QR
+  @Prop({ required: true, select: false })
+  qrData: string; // SHA-256 digest for new tickets, opaque lookup value for legacy tickets
 
   @Prop({ required: true })
   qrCodeImage: string; // base64 data URL of QR image

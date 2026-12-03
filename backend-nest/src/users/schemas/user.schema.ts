@@ -49,6 +49,9 @@ export class User {
     @Prop()
     otp?: string;
 
+    @Prop({ default: 0, select: false })
+    otpAttempts?: number;
+
     @Prop()
     otpExpires?: Date;
 

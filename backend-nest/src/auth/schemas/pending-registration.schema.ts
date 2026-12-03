@@ -20,6 +20,9 @@ export class PendingRegistration {
     @Prop({ required: true })
     otp: string;
 
+    @Prop({ default: 0 })
+    otpAttempts: number;
+
     @Prop({ required: true })
     otpExpires: Date;
 

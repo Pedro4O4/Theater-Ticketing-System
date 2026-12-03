@@ -1,17 +1,10 @@
 import { Controller, Post, Body, HttpCode, HttpStatus, Req, Res, UseGuards } from '@nestjs/common';
 import { AuthService } from './auth.service';
-import { JwtAuthGuard } from './jwt-auth.guard';
 import { BookingsService } from '../bookings/bookings.service';
 import type { Response } from 'express';
-
-const isProduction = process.env.NODE_ENV === 'production';
-
-const getCookieOptions = () => ({
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' as const : 'lax' as const,
-    expires: new Date(Date.now() + 30 * 60 * 1000), // 30 mins
-});
+import { Throttle } from '@nestjs/throttler';
+import { EmailDto, LoginDto, NewPasswordDto, RegisterDto, ResetPasswordDto, VerifyEmailDto } from './auth.dto';
+import { OptionalSessionGuard, SESSION_COOKIE, sessionCookieOptions, writeSession } from './session';
 
 @Controller('api/v1/auth')
 export class AuthController {
@@ -21,56 +14,55 @@ export class AuthController {
     ) { }
 
     @Post('register')
-    async register(@Body() registerDto: any) {
+    @Throttle({ default: { limit: 5, ttl: 60_000 } })
+    async register(@Body() registerDto: RegisterDto) {
         const data = await this.authService.register(registerDto);
         return { success: true, data };
     }
 
     @Post('verify-registration')
     @HttpCode(HttpStatus.OK)
-    async verifyRegistration(@Body('email') email: string, @Body('otp') otp: string) {
+    @Throttle({ default: { limit: 15, ttl: 60_000 } })
+    async verifyRegistration(@Body() { email, otp }: VerifyEmailDto) {
         const data = await this.authService.verifyRegistration(email, otp);
         return { success: true, data };
     }
 
     @Post('login')
     @HttpCode(HttpStatus.OK)
-    async login(@Body() loginDto: any, @Res({ passthrough: true }) res: Response) {
-        const result = await this.authService.login(loginDto);
-
-        // Set cookie
-        res.cookie('token', result.token, getCookieOptions());
-
-        return { success: true, data: result };
+    @Throttle({ default: { limit: 15, ttl: 60_000 } })
+    async login(@Body() loginDto: LoginDto, @Res({ passthrough: true }) res: Response) {
+        const { token, ...data } = await this.authService.login(loginDto);
+        writeSession(res, token);
+        return { success: true, data };
     }
 
     @Post('logout')
     @HttpCode(HttpStatus.OK)
-    @UseGuards(JwtAuthGuard)
+    @UseGuards(OptionalSessionGuard)
     async logout(@Req() req: any, @Res({ passthrough: true }) res: Response) {
-        const opts = getCookieOptions();
+        const opts = sessionCookieOptions();
         try {
-            await this.bookingsService.releaseAllUserHolds(req.user._id.toString());
+            if (req.user) await this.bookingsService.releaseAllUserHolds(req.user._id.toString());
         } finally {
-            res.clearCookie('token', {
-                httpOnly: opts.httpOnly,
-                secure: opts.secure,
-                sameSite: opts.sameSite,
-            });
+            res.clearCookie(SESSION_COOKIE, opts);
+            res.clearCookie('token', opts);
         }
         return { success: true, message: 'Logged out successfully' };
     }
 
     @Post('forget-password')
     @HttpCode(HttpStatus.OK)
-    async forgetPassword(@Body('email') email: string) {
+    @Throttle({ default: { limit: 5, ttl: 60_000 } })
+    async forgetPassword(@Body() { email }: EmailDto) {
         const data = await this.authService.forgetPassword(email);
         return { success: true, data };
     }
 
     @Post('reset-password')
     @HttpCode(HttpStatus.OK)
-    async resetPassword(@Body() resetDto: any) {
+    @Throttle({ default: { limit: 15, ttl: 60_000 } })
+    async resetPassword(@Body() resetDto: ResetPasswordDto) {
         const data = await this.authService.resetPassword(resetDto);
         return { success: true, data };
     }
@@ -78,7 +70,8 @@ export class AuthController {
     // Route alias for frontend
     @Post('verify-otp')
     @HttpCode(HttpStatus.OK)
-    async verifyOtp(@Body() resetDto: any) {
+    @Throttle({ default: { limit: 15, ttl: 60_000 } })
+    async verifyOtp(@Body() resetDto: ResetPasswordDto) {
         const data = await this.authService.resetPassword(resetDto);
         return { success: true, data };
     }
@@ -86,7 +79,8 @@ export class AuthController {
     // Step 1: Admin-created user submits their new password
     @Post('submit-password')
     @HttpCode(HttpStatus.OK)
-    async submitNewPassword(@Body() submitDto: any) {
+    @Throttle({ default: { limit: 5, ttl: 60_000 } })
+    async submitNewPassword(@Body() submitDto: NewPasswordDto) {
         const result = await this.authService.submitNewPassword(submitDto);
         return { success: true, data: result };
     }
@@ -94,12 +88,10 @@ export class AuthController {
     // Step 2: Verify OTP and activate account
     @Post('verify-activate')
     @HttpCode(HttpStatus.OK)
-    async verifyAndActivate(@Body() verifyDto: any, @Res({ passthrough: true }) res: Response) {
-        const result = await this.authService.verifyAndActivate(verifyDto);
-
-        // Set cookie for auto-login
-        res.cookie('token', result.token, getCookieOptions());
-
-        return { success: true, data: result };
+    @Throttle({ default: { limit: 15, ttl: 60_000 } })
+    async verifyAndActivate(@Body() verifyDto: ResetPasswordDto, @Res({ passthrough: true }) res: Response) {
+        const { token, ...data } = await this.authService.verifyAndActivate(verifyDto);
+        writeSession(res, token);
+        return { success: true, data };
     }
 }

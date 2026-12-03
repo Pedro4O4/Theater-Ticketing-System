@@ -23,8 +23,12 @@ describe('AuthController', () => {
     controller = module.get<AuthController>(AuthController);
   });
 
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+  it('clears an expired session without modifying seat holds', async () => {
+    const clearCookie = jest.fn();
+    await expect(controller.logout({}, { clearCookie } as any))
+      .resolves.toMatchObject({ success: true });
+    expect(clearCookie).toHaveBeenCalledWith('ticketing_session', expect.objectContaining({ httpOnly: true }));
+    expect(bookingsService.releaseAllUserHolds).not.toHaveBeenCalled();
   });
 
   it('releases the current user holds before clearing the auth cookie', async () => {
@@ -36,10 +40,11 @@ describe('AuthController', () => {
     );
 
     expect(bookingsService.releaseAllUserHolds).toHaveBeenCalledWith('user-1');
-    expect(clearCookie).toHaveBeenCalledWith('token', {
+    expect(clearCookie).toHaveBeenCalledWith('ticketing_session', {
       httpOnly: true,
       secure: false,
       sameSite: 'lax',
+      path: '/',
     });
     expect(bookingsService.releaseAllUserHolds.mock.invocationCallOrder[0])
       .toBeLessThan(clearCookie.mock.invocationCallOrder[0]);

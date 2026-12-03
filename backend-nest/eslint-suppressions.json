@@ -1,0 +1,493 @@
+{
+  "src/app.controller.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/app.module.ts": {
+    "@typescript-eslint/require-await": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/auth/auth.controller.spec.ts": {
+    "prettier/prettier": {
+      "count": 46
+    }
+  },
+  "src/auth/auth.controller.ts": {
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 2
+    },
+    "prettier/prettier": {
+      "count": 85
+    }
+  },
+  "src/auth/auth.dto.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/auth/auth.module.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 1
+    },
+    "@typescript-eslint/require-await": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 8
+    }
+  },
+  "src/auth/auth.service.spec.ts": {
+    "prettier/prettier": {
+      "count": 3
+    }
+  },
+  "src/auth/auth.service.ts": {
+    "@typescript-eslint/no-unsafe-enum-comparison": {
+      "count": 3
+    },
+    "prettier/prettier": {
+      "count": 175
+    }
+  },
+  "src/auth/jwt-auth.guard.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/auth/jwt.strategy.ts": {
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 2
+    },
+    "prettier/prettier": {
+      "count": 28
+    }
+  },
+  "src/auth/otp.ts": {
+    "prettier/prettier": {
+      "count": 5
+    }
+  },
+  "src/auth/roles.guard.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 11
+    }
+  },
+  "src/auth/schemas/pending-registration.schema.ts": {
+    "prettier/prettier": {
+      "count": 17
+    }
+  },
+  "src/auth/session.ts": {
+    "@typescript-eslint/only-throw-error": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/bookings/booking.dto.ts": {
+    "prettier/prettier": {
+      "count": 2
+    }
+  },
+  "src/bookings/bookings.controller.spec.ts": {
+    "prettier/prettier": {
+      "count": 6
+    }
+  },
+  "src/bookings/bookings.controller.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 4
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 19
+    },
+    "@typescript-eslint/no-unused-vars": {
+      "count": 2
+    },
+    "prettier/prettier": {
+      "count": 177
+    }
+  },
+  "src/bookings/bookings.module.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/bookings/bookings.service.spec.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 3
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 12
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 3
+    },
+    "prettier/prettier": {
+      "count": 32
+    }
+  },
+  "src/bookings/bookings.service.ts": {
+    "@typescript-eslint/no-base-to-string": {
+      "count": 17
+    },
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 111
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 16
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 229
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 8
+    },
+    "@typescript-eslint/no-unused-vars": {
+      "count": 2
+    },
+    "@typescript-eslint/restrict-template-expressions": {
+      "count": 3
+    },
+    "prefer-const": {
+      "count": 4
+    },
+    "prettier/prettier": {
+      "count": 1560
+    }
+  },
+  "src/bookings/schemas/booking.schema.ts": {
+    "prettier/prettier": {
+      "count": 77
+    }
+  },
+  "src/bookings/schemas/seat-hold.schema.ts": {
+    "prettier/prettier": {
+      "count": 17
+    }
+  },
+  "src/config/environment.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 22
+    }
+  },
+  "src/config/http.ts": {
+    "prettier/prettier": {
+      "count": 18
+    }
+  },
+  "src/config/image-data.ts": {
+    "prettier/prettier": {
+      "count": 11
+    }
+  },
+  "src/events/event.dto.ts": {
+    "prettier/prettier": {
+      "count": 13
+    }
+  },
+  "src/events/events.controller.spec.ts": {
+    "prettier/prettier": {
+      "count": 2
+    }
+  },
+  "src/events/events.controller.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 8
+    },
+    "prettier/prettier": {
+      "count": 87
+    }
+  },
+  "src/events/events.module.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/events/events.service.spec.ts": {
+    "prettier/prettier": {
+      "count": 3
+    }
+  },
+  "src/events/events.service.ts": {
+    "@typescript-eslint/no-base-to-string": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 36
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 3
+    },
+    "@typescript-eslint/no-unsafe-enum-comparison": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 78
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 468
+    }
+  },
+  "src/events/schemas/event.schema.ts": {
+    "prettier/prettier": {
+      "count": 90
+    }
+  },
+  "src/mail/mail.module.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/mail/mail.service.spec.ts": {
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 4
+    }
+  },
+  "src/mail/mail.service.ts": {
+    "prettier/prettier": {
+      "count": 23
+    }
+  },
+  "src/theaters/schemas/theater.schema.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 9
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 22
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 2
+    },
+    "@typescript-eslint/require-await": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 108
+    }
+  },
+  "src/theaters/theater.dto.ts": {
+    "prettier/prettier": {
+      "count": 11
+    }
+  },
+  "src/theaters/theaters.controller.spec.ts": {
+    "prettier/prettier": {
+      "count": 2
+    }
+  },
+  "src/theaters/theaters.controller.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 4
+    },
+    "prettier/prettier": {
+      "count": 65
+    }
+  },
+  "src/theaters/theaters.module.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/theaters/theaters.service.spec.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/theaters/theaters.service.ts": {
+    "@typescript-eslint/no-base-to-string": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 46
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 62
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 2
+    },
+    "prettier/prettier": {
+      "count": 239
+    }
+  },
+  "src/tickets/schemas/ticket.schema.ts": {
+    "prettier/prettier": {
+      "count": 3
+    }
+  },
+  "src/tickets/tickets.controller.ts": {
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 6
+    },
+    "prettier/prettier": {
+      "count": 7
+    }
+  },
+  "src/tickets/tickets.service.ts": {
+    "@typescript-eslint/no-base-to-string": {
+      "count": 5
+    },
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 25
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 5
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 34
+    },
+    "prettier/prettier": {
+      "count": 135
+    }
+  },
+  "src/users/schemas/user.schema.ts": {
+    "prettier/prettier": {
+      "count": 54
+    }
+  },
+  "src/users/user.dto.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/users/users.controller.spec.ts": {
+    "prettier/prettier": {
+      "count": 3
+    }
+  },
+  "src/users/users.controller.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 6
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 115
+    }
+  },
+  "src/users/users.module.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/users/users.service.spec.ts": {
+    "prettier/prettier": {
+      "count": 2
+    }
+  },
+  "src/users/users.service.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 8
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 206
+    }
+  },
+  "test/app.e2e-spec.ts": {
+    "prettier/prettier": {
+      "count": 10
+    }
+  },
+  "test/support/ticketing-harness.ts": {
+    "@typescript-eslint/no-misused-promises": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 24
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 10
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 48
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 4
+    },
+    "prettier/prettier": {
+      "count": 48
+    }
+  },
+  "test/ticketing.integration-spec.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 78
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 63
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 155
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 5
+    },
+    "@typescript-eslint/no-unused-vars": {
+      "count": 2
+    },
+    "@typescript-eslint/restrict-template-expressions": {
+      "count": 6
+    },
+    "prettier/prettier": {
+      "count": 254
+    }
+  }
+}

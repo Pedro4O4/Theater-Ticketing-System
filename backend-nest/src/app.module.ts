@@ -14,13 +14,18 @@ import { AuthModule } from './auth/auth.module';
 import { MailModule } from './mail/mail.module';
 import { TicketsModule } from './tickets/tickets.module';
 import { SeatAuditModule } from './seat-audit/seat-audit.module';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { validateEnvironment } from './config/environment';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: path.resolve(__dirname, '..', '.env'),
+      validate: validateEnvironment,
     }),
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 600 }]),
     MongooseModule.forRootAsync({
       imports: [ConfigModule],
       useFactory: async (configService: ConfigService) => ({
@@ -42,6 +47,6 @@ import { SeatAuditModule } from './seat-audit/seat-audit.module';
     }),
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule { }

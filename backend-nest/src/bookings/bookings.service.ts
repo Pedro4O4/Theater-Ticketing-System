@@ -16,6 +16,7 @@ import { Event, EventDocument } from '../events/schemas/event.schema';
 import { Theater, TheaterDocument } from '../theaters/schemas/theater.schema';
 import { TicketsService } from '../tickets/tickets.service';
 import { User, UserDocument, UserRole } from '../users/schemas/user.schema';
+import { assertImageData } from '../config/image-data';
 
 const DEFAULT_PAYMENT_DEADLINE_MINUTES = 30;
 const DEFAULT_SEAT_HOLD_DEADLINE_MINUTES = 3;
@@ -64,6 +65,7 @@ function zonedDateTimeToTimestamp(
 export class BookingsService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(BookingsService.name);
     private cleanupTimer?: NodeJS.Timeout;
+    private cleanupRunning = false;
 
     constructor(
         @InjectModel(Booking.name) private bookingModel: Model<BookingDocument>,
@@ -87,6 +89,8 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
     }
 
     private async cleanupExpiredBookings() {
+        if (this.cleanupRunning) return;
+        this.cleanupRunning = true;
         try {
             // 1. Cleanup expired seat holds
             const expiredHolds = await this.seatHoldModel.find({
@@ -99,10 +103,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                     expiresAt: { $lte: new Date() },
                 }).exec();
                 if (!claimedHold) continue;
-                await this.eventModel.findByIdAndUpdate(hold.eventId, {
-                    $pull: { bookedSeats: { holdId: hold._id } },
-                    $inc: { remainingTickets: hold.seats.length },
-                });
+                await this.removeSeatClaims(hold.eventId, [hold._id], []);
                 this.logger.log(`Expired seat hold ${hold._id} cleaned up (${hold.seats.length} seats released)`);
             }
 
@@ -123,10 +124,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                 if (!claimedBooking) continue;
                 // Release seats from the event
                 if (claimedBooking.hasTheaterSeating && claimedBooking.selectedSeats?.length > 0) {
-                    await this.eventModel.findByIdAndUpdate(claimedBooking.eventId, {
-                        $pull: { bookedSeats: { bookingId: claimedBooking._id } },
-                        $inc: { remainingTickets: claimedBooking.numberOfTickets },
-                    });
+                    await this.removeSeatClaims(claimedBooking.eventId, [], [claimedBooking._id]);
                 } else {
                     await this.eventModel.findByIdAndUpdate(claimedBooking.eventId, {
                         $inc: { remainingTickets: claimedBooking.numberOfTickets },
@@ -153,45 +151,41 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                 const orphanedHoldIds = holdIds.filter(id => !validHoldSet.has(id));
 
                 if (orphanedBookingIds.length > 0 || orphanedHoldIds.length > 0) {
-                    const pullQuery: any = {};
-                    if (orphanedBookingIds.length > 0 && orphanedHoldIds.length > 0) {
-                        pullQuery.$or = [
-                            { bookingId: { $in: orphanedBookingIds.map(id => new Types.ObjectId(id)) } },
-                            { holdId: { $in: orphanedHoldIds.map(id => new Types.ObjectId(id)) } }
-                        ];
-                    } else if (orphanedBookingIds.length > 0) {
-                        pullQuery.bookingId = { $in: orphanedBookingIds.map(id => new Types.ObjectId(id)) };
-                    } else {
-                        pullQuery.holdId = { $in: orphanedHoldIds.map(id => new Types.ObjectId(id)) };
-                    }
-
-                    const updatedEvent = await this.eventModel.findByIdAndUpdate(
+                    await this.removeSeatClaims(
                         event._id,
-                        { $pull: { bookedSeats: pullQuery } },
-                        { returnDocument: 'after' }
-                    ).exec();
-
-                    if (updatedEvent) {
-                        // Recalculate remainingTickets to ensure sync for theater seating events
-                        if (updatedEvent.hasTheaterSeating) {
-                            const totalTickets = updatedEvent.totalTickets || event.totalTickets || 0;
-                            const correctRemaining = totalTickets - updatedEvent.bookedSeats.length;
-                            if (updatedEvent.remainingTickets !== correctRemaining) {
-                                await this.eventModel.findByIdAndUpdate(event._id, { remainingTickets: correctRemaining }).exec();
-                                this.logger.log(`Repaired remainingTickets for event ${event._id}: ${updatedEvent.remainingTickets} -> ${correctRemaining}`);
-                            }
-                        }
-                        this.logger.log(`Cleaned up ${orphanedBookingIds.length} ghost bookings and ${orphanedHoldIds.length} ghost holds in event ${event._id}`);
-                    }
+                        orphanedHoldIds,
+                        orphanedBookingIds,
+                    );
                 }
             }
 
             // Repair an active booking/hold that lost its matching event.bookedSeats entry.
             // A conflicting existing owner is deliberately not overwritten; the audit must resolve it.
             await this.repairOrphanedSeatClaims();
-        } catch (err) {
-            this.logger.error('Error cleaning up expired bookings/holds', err);
+        } catch {
+            this.logger.error('Error cleaning up expired bookings/holds');
+        } finally {
+            this.cleanupRunning = false;
         }
+    }
+
+    private async removeSeatClaims(eventId: unknown, holdIds: unknown[], bookingIds: unknown[]) {
+        // Recompute from the filtered seats in the same write so retries cannot increment twice.
+        const holdOwners = holdIds.map(id => new Types.ObjectId(String(id)));
+        const bookingOwners = bookingIds.map(id => new Types.ObjectId(String(id)));
+        await this.eventModel.updateOne({ _id: String(eventId), hasTheaterSeating: true }, [
+            { $set: { bookedSeats: { $filter: {
+                input: { $ifNull: ['$bookedSeats', []] },
+                as: 'seat',
+                cond: { $not: [{ $or: [
+                    { $in: ['$$seat.holdId', holdOwners] },
+                    { $in: ['$$seat.bookingId', bookingOwners] },
+                ] }] },
+            } } } },
+            { $set: {
+                remainingTickets: { $max: [0, { $subtract: ['$totalTickets', { $size: '$bookedSeats' }] }] },
+            } },
+        ], { updatePipeline: true }).exec();
     }
 
     private async repairOrphanedSeatClaims(): Promise<void> {
@@ -433,6 +427,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         const result = await this.eventModel.findOneAndUpdate(
             {
                 _id: eventId,
+                remainingTickets: { $gte: normalizedSeats.length },
                 $nor: seatConditions,
             },
             {
@@ -489,10 +484,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             return; // Already released or expired — no-op
         }
 
-        await this.eventModel.findByIdAndUpdate(hold.eventId, {
-            $pull: { bookedSeats: { holdId: hold._id } },
-            $inc: { remainingTickets: hold.seats.length },
-        });
+        await this.removeSeatClaims(hold.eventId, [hold._id], []);
 
     }
 
@@ -616,11 +608,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                 }
                 if (new Date() > hold.expiresAt) {
                     // Hold expired — clean it up
-                    await this.eventModel.findByIdAndUpdate(hold.eventId, {
-                        $pull: { bookedSeats: { holdId: hold._id } },
-                        $inc: { remainingTickets: hold.seats.length },
-                    });
-                    await this.seatHoldModel.findByIdAndDelete(hold._id).exec();
+                    await this.releaseHold(hold._id.toString(), userId);
                     throw new BadRequestException('Seat hold has expired. Please select seats again.');
                 }
 
@@ -761,13 +749,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                 ).exec();
                 if (converted.modifiedCount !== 1) {
                     await this.bookingModel.findByIdAndDelete(savedBooking._id).exec();
-                    await this.eventModel.updateOne(
-                        { _id: eventId },
-                        {
-                            $pull: { bookedSeats: { holdId: hold._id } },
-                            $inc: { remainingTickets: consumedHold.seats.length },
-                        },
-                    ).exec();
+                    await this.removeSeatClaims(eventId, [hold._id], []);
                     throw new BadRequestException('Seat hold could not be converted. Please select seats again.');
                 }
 
@@ -794,6 +776,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                 const atomicResult = await this.eventModel.findOneAndUpdate(
                     {
                         _id: eventId,
+                        remainingTickets: { $gte: seatsWithPrices.length },
                         $nor: atomicSeatConditions,
                     },
                     {
@@ -1144,7 +1127,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
 
         if (status === 'confirmed') {
             const seats = booking.selectedSeats;
-            const eventId = booking.eventId;
+            const eventId = booking.eventId.toString();
 
             // Atomic repair: Add missing seats to event.bookedSeats if they aren't there
             const seatUpdates = seats.map(s => ({
@@ -1206,9 +1189,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         if (booking.pendingExpiresAt && booking.pendingExpiresAt <= new Date()) {
             throw new BadRequestException('This booking has expired');
         }
-        if (!/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(receiptBase64 || '')) {
-            throw new BadRequestException('Receipt must be a valid PNG, JPEG, or WebP image');
-        }
+        assertImageData(receiptBase64);
 
         booking.instapayReceipt = receiptBase64;
         booking.isReceiptUploaded = true;

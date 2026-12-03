@@ -1,6 +1,7 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
-import { ExtractJwt, Strategy } from 'passport-jwt';
+import { Strategy } from 'passport-jwt';
+import { readSession } from './session';
 import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../users/users.service';
 
@@ -11,23 +12,18 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         private usersService: UsersService,
     ) {
         super({
-            jwtFromRequest: ExtractJwt.fromExtractors([
-                ExtractJwt.fromAuthHeaderAsBearerToken(),
-                (req) => {
-                    let token = null;
-                    if (req && req.cookies) {
-                        token = req.cookies['token'];
-                    }
-                    return token;
-                },
-            ]),
+            jwtFromRequest: readSession,
+            algorithms: ['HS256'],
             ignoreExpiration: false,
             secretOrKey: configService.get<string>('JWT_SECRET')!,
         });
     }
 
     async validate(payload: any) {
-        const user = await this.usersService.findById(payload.sub);
+        const user = await this.usersService.findById(payload.sub).catch((error: unknown) => {
+            if (error instanceof NotFoundException) throw new UnauthorizedException();
+            throw error;
+        });
         if (!user) {
             throw new UnauthorizedException();
         }

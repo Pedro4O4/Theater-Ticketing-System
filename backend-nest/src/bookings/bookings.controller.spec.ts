@@ -5,21 +5,26 @@ import { BookingsService } from './bookings.service';
 describe('BookingsController', () => {
   let controller: BookingsController;
   const findMyConfirmedEventSeats = jest.fn();
+  const getAvailableSeats = jest.fn();
 
   beforeEach(async () => {
     jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [BookingsController],
       providers: [
-        { provide: BookingsService, useValue: { findMyConfirmedEventSeats } },
+        { provide: BookingsService, useValue: { findMyConfirmedEventSeats, getAvailableSeats } },
       ],
     }).compile();
 
     controller = module.get<BookingsController>(BookingsController);
   });
 
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+  it('returns the same availability through both public routes', async () => {
+    getAvailableSeats.mockResolvedValue({ seats: [], availableCount: 0 });
+    const eventId = 'fixture-event';
+    await expect(controller.getEventSeats(eventId)).resolves
+      .toEqual(await controller.getAvailableSeats(eventId));
+    expect(getAvailableSeats.mock.calls).toEqual([[eventId], [eventId]]);
   });
 
   it('uses the authenticated user to fetch their seats', async () => {
