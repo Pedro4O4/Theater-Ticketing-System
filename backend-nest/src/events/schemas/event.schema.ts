@@ -134,6 +134,9 @@ export class Event {
     @Prop({ default: null })
     otp: string;
 
+    @Prop({ default: 0, select: false })
+    otpAttempts: number;
+
     @Prop({ default: null })
     otpExpires: Date;
 }

@@ -1,0 +1,45 @@
+services:
+  mongo:
+    image: mongo:7
+    volumes:
+      - ticketing-mongo:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ ping: 1 }).ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    build:
+      context: ./backend-nest
+    env_file: ./backend-nest/.env
+    environment:
+      NODE_ENV: development
+      MONGODB_URI: mongodb://mongo:27017/ticketing_local
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  frontend:
+    image: node:22-bookworm-slim
+    working_dir: /app
+    env_file: ./frontend-next/.env
+    environment:
+      API_UPSTREAM_URL: http://backend:8000
+    command: sh -c 'npm ci && npm run dev -- --hostname 0.0.0.0'
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./frontend-next:/app
+      - ticketing-frontend-modules:/app/node_modules
+      - ticketing-frontend-build:/app/.next
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  ticketing-mongo:
+  ticketing-frontend-modules:
+  ticketing-frontend-build:

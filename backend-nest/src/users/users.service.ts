@@ -5,7 +5,10 @@ import {
     ConflictException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, QueryFilter } from 'mongoose';
+import { canIssueOtp, unusedOtp } from '../auth/otp';
+import { assertOptionalImageData } from '../config/image-data';
+import type { CreateManagedUserDto, UpdateProfileDto } from './user.dto';
 import { User, UserDocument, UserRole } from './schemas/user.schema';
 import * as bcrypt from 'bcryptjs';
 
@@ -47,6 +50,7 @@ export class UsersService {
         delete data.password;
         delete data.otp;
         delete data.otpExpires;
+        delete data.otpAttempts;
         return data;
     }
 
@@ -58,10 +62,45 @@ export class UsersService {
         return this.userModel.find().select('-password -otp -otpExpires').exec();
     }
 
+    async issueOtp(
+        user: UserDocument,
+        purpose: NonNullable<User['otpPurpose']>,
+        fields: { otp: string; otpExpires: Date; otpAttempts: number },
+    ): Promise<boolean> {
+        const result = await this.userModel.updateOne(
+            { _id: user._id, email: user.email, password: user.password, isBlocked: { $ne: true }, ...canIssueOtp() },
+            { $set: { ...fields, otpPurpose: purpose } },
+        );
+        return result.modifiedCount === 1;
+    }
+
+    async checkOtp(
+        user: UserDocument,
+        purpose: NonNullable<User['otpPurpose']>,
+        matches: boolean,
+        changes: Partial<User>,
+        revokeSessions: boolean,
+    ): Promise<UserDocument | null> {
+        if (!user.otp) return null;
+        const filter: QueryFilter<UserDocument> = {
+            _id: user._id, email: user.email, isBlocked: { $ne: true },
+            otpPurpose: purpose, ...unusedOtp(user.otp),
+        };
+        if (!matches) {
+            await this.userModel.updateOne(filter, { $inc: { otpAttempts: 1 } });
+            return null;
+        }
+        return this.userModel.findOneAndUpdate(filter, {
+            $set: { ...changes, otpPurpose: null },
+            $unset: { otp: 1, otpExpires: 1, otpAttempts: 1 },
+            ...(revokeSessions ? { $inc: { tokenVersion: 1 } } : {}),
+        }, { returnDocument: 'after' }).exec();
+    }
+
     async updateRole(id: string, role: string): Promise<UserDocument> {
         const user = await this.userModel
             .findByIdAndUpdate(id, { role }, { returnDocument: 'after', runValidators: true })
-            .select('-password')
+            .select('-password -otp -otpExpires')
             .exec();
         if (!user) {
             throw new NotFoundException('User not found');
@@ -76,8 +115,10 @@ export class UsersService {
         }
     }
 
-    async updateProfile(id: string, updateDto: any): Promise<UserDocument> {
+    async updateProfile(id: string, updateDto: UpdateProfileDto): Promise<UserDocument> {
         const { name, email, phone, profilePicture, instapayNumber, instapayLink, instapayQR } = updateDto;
+        assertOptionalImageData(profilePicture);
+        assertOptionalImageData(instapayQR);
 
         const user = await this.userModel.findById(id).exec();
         if (!user) {
@@ -116,14 +157,16 @@ export class UsersService {
         }
         const user = await this.userModel
             .findByIdAndUpdate(id, { language }, { returnDocument: 'after' })
-            .select('-password')
+            .select('-password -otp -otpExpires')
             .exec();
         if (!user) throw new NotFoundException('User not found');
         return user;
     }
 
-    async createUserByAdmin(createDto: any): Promise<UserDocument> {
+    async createUserByAdmin(createDto: CreateManagedUserDto): Promise<UserDocument> {
         const { email, password, name, role, phone, instapayNumber, instapayLink, instapayQR, username } = createDto;
+        assertOptionalImageData(instapayQR);
+        if (bcrypt.truncates(password)) throw new BadRequestException('Password exceeds 72 UTF-8 bytes');
 
         // Allow Admin, Organizer, or Scanner roles
         if (role !== UserRole.ADMIN && role !== UserRole.ORGANIZER && role !== UserRole.SCANNER) {
@@ -159,6 +202,7 @@ export class UsersService {
         }
 
         // Regular admin/organizer creation (email-based)
+        if (!email) throw new BadRequestException('Email is required');
         const existingUser = await this.findOneByEmail(email);
         if (existingUser) {
             throw new ConflictException('User with this email already exists');
@@ -192,7 +236,7 @@ export class UsersService {
     async blockUser(id: string, isBlocked: boolean): Promise<UserDocument> {
         const user = await this.userModel
             .findByIdAndUpdate(id, { isBlocked }, { returnDocument: 'after' })
-            .select('-password')
+            .select('-password -otp -otpExpires')
             .exec();
         if (!user) {
             throw new NotFoundException('User not found');

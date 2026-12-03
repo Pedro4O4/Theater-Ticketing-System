@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { BookingsService } from './bookings.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { CancelSeatsDto, CreateBookingDto, HoldSeatsDto, RequestCancellationDto } from './booking.dto';
 
 @Controller('api/v1/booking')
 export class BookingsController {
@@ -24,7 +25,7 @@ export class BookingsController {
     @Post('hold-seats')
     @UseGuards(JwtAuthGuard)
     async holdSeats(
-        @Body() body: { eventId: string; seats: { row: string; seatNumber: number; section: string }[] },
+        @Body() body: HoldSeatsDto,
         @Req() req: any,
     ) {
         const data = await this.bookingsService.holdSeats(body.eventId, body.seats, req.user._id);
@@ -49,7 +50,7 @@ export class BookingsController {
 
     @Post()
     @UseGuards(JwtAuthGuard)
-    async create(@Body() createDto: any, @Req() req: any) {
+    async create(@Body() createDto: CreateBookingDto, @Req() req: any) {
         const data = await this.bookingsService.create(createDto, req.user._id);
         return { success: true, data };
     }
@@ -153,7 +154,7 @@ export class BookingsController {
     @UseGuards(JwtAuthGuard)
     async cancelSelectedSeats(
         @Param('id') id: string,
-        @Body() body: { seatKeys: string[]; cancelAll: boolean },
+        @Body() body: CancelSeatsDto,
         @Req() req: any,
     ) {
         const result = await this.bookingsService.cancelSelectedSeats(
@@ -170,7 +171,7 @@ export class BookingsController {
     @UseGuards(JwtAuthGuard)
     async requestCancellation(
         @Param('id') id: string,
-        @Body() body: { seatKeys: string[]; cancelAll: boolean; reason: string },
+        @Body() body: RequestCancellationDto,
         @Req() req: any,
     ) {
         const data = await this.bookingsService.requestCancellation(

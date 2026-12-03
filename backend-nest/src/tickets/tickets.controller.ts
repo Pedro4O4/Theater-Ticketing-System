@@ -6,12 +6,14 @@ import {
   Body,
   UseGuards,
   Req,
+  ConflictException,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { UserRole } from '../users/schemas/user.schema';
 import { TicketsService } from './tickets.service';
+import { ScanTicketDto } from './scan-ticket.dto';
 
 @Controller('api/v1/tickets')
 export class TicketsController {
@@ -36,7 +38,7 @@ export class TicketsController {
    * Get all tickets for an event - for organizer.
    */
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(UserRole.ORGANIZER, UserRole.SCANNER)
+  @Roles(UserRole.ORGANIZER)
   @Get('event/:eventId')
   async getTicketsByEvent(@Param('eventId') eventId: string, @Req() req: any) {
     const tickets = await this.ticketsService.getTicketsByEvent(eventId, req.user);
@@ -51,8 +53,9 @@ export class TicketsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.ORGANIZER, UserRole.SCANNER)
   @Post('scan')
-  async scanTicket(@Body() body: { qrData: string; eventId?: string; section: 'main' | 'balcony' }, @Req() req: any) {
+  async scanTicket(@Body() body: ScanTicketDto, @Req() req: any) {
     const result = await this.ticketsService.scanTicket(body.qrData, req.user._id, body.eventId, body.section, req.user);
+    if (!result.isFree) throw new ConflictException(result);
     return result;
   }
 
@@ -75,8 +78,8 @@ export class TicketsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.ORGANIZER, UserRole.SCANNER)
   @Get('event/:eventId/stats')
-  async getEventScanStats(@Param('eventId') eventId: string) {
-    return this.ticketsService.getEventScanStats(eventId);
+  async getEventScanStats(@Param('eventId') eventId: string, @Req() req: any) {
+    return this.ticketsService.getEventScanStats(eventId, req.user);
   }
 
   /**

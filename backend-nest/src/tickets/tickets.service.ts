@@ -12,7 +12,9 @@ import { Ticket, TicketDocument } from './schemas/ticket.schema';
 import { Booking, BookingDocument } from '../bookings/schemas/booking.schema';
 import { Event, EventDocument } from '../events/schemas/event.schema';
 import { UserRole } from '../users/schemas/user.schema';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+
+const hashQr = (token: string) => `sha256:${createHash('sha256').update(token).digest('hex')}`;
 
 @Injectable()
 export class TicketsService {
@@ -62,7 +64,7 @@ export class TicketsService {
         continue;
       }
 
-      const qrData = `TICKET-${bookingId}-${randomUUID()}`;
+      const qrData = `TICKET-v2-${randomBytes(32).toString('base64url')}`;
 
       // Generate QR code as base64 data URL
       const qrCodeImage = await QRCode.toDataURL(qrData, {
@@ -88,7 +90,7 @@ export class TicketsService {
         attendeeLastName: seat.attendeeLastName || '',
         attendeePhone: seat.attendeePhone || '',
         seatLabel: seat.seatLabel || '',
-        qrData,
+        qrData: hashQr(qrData),
         qrCodeImage,
         isScanned: false,
         scannedAt: null,
@@ -225,7 +227,10 @@ export class TicketsService {
       throw new BadRequestException('Choose Main Floor or Balcony before scanning.');
     }
     const ticket = await this.ticketModel
-      .findOne({ qrData })
+      .findOne({
+        qrData: qrData.startsWith('TICKET-v2-') ? hashQr(qrData) :
+          /^TICKET-[a-f\d]{24}-[a-z\d_-]+$/i.test(qrData) ? qrData : null,
+      })
       .populate('userId', 'name email phone')
       .populate('eventId', 'title date location startTime endTime')
       .populate('bookingId', 'status')
@@ -434,7 +439,8 @@ export class TicketsService {
   /**
    * Get scan statistics for an event.
    */
-  async getEventScanStats(eventId: string) {
+  async getEventScanStats(eventId: string, user?: any) {
+    await this.assertEventAccess(eventId, user);
     const total = await this.ticketModel
       .countDocuments({ eventId: new Types.ObjectId(eventId) })
       .exec();

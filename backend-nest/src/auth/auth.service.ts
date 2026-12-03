@@ -1,11 +1,8 @@
 import {
-    Injectable,
-    UnauthorizedException,
-    ConflictException,
-    BadRequestException,
-    NotFoundException,
-    ForbiddenException,
+    Injectable, UnauthorizedException, ConflictException, BadRequestException,
+    ForbiddenException, HttpException, HttpStatus,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { JwtService } from '@nestjs/jwt';
@@ -13,7 +10,9 @@ import { UsersService } from '../users/users.service';
 import { MailService } from '../mail/mail.service';
 import { PendingRegistration, PendingRegistrationDocument } from './schemas/pending-registration.schema';
 import * as bcrypt from 'bcryptjs';
-import { UserRole } from '../users/schemas/user.schema';
+import { UserDocument, UserRole } from '../users/schemas/user.schema';
+import { LoginDto, NewPasswordDto, RegisterDto, ResetPasswordDto } from './auth.dto';
+import { canIssueOtp, newOtp, otpMatches, unusedOtp } from './otp';
 
 @Injectable()
 export class AuthService {
@@ -23,322 +22,181 @@ export class AuthService {
         private mailService: MailService,
         @InjectModel(PendingRegistration.name)
         private pendingModel: Model<PendingRegistrationDocument>,
+        private config: ConfigService,
     ) { }
 
-    async register(registerDto: any) {
-        let { email, password, name, phone } = registerDto;
-        email = email.toLowerCase();
+    private get otpKey() {
+        return this.config.getOrThrow<string>('JWT_SECRET');
+    }
 
-        // Validate phone: must be 11 digits starting with 01
-        if (phone && !/^01\d{9}$/.test(phone)) {
-            throw new BadRequestException('Phone number must be 11 digits starting with 01');
+    private async hashPassword(password: string): Promise<string> {
+        if (bcrypt.truncates(password)) {
+            throw new BadRequestException('Password exceeds 72 UTF-8 bytes');
         }
+        return bcrypt.hash(password, 10);
+    }
 
-        // Check if email already exists as a verified user
-        const existingUser = await this.usersService.findOneByEmail(email);
-        if (existingUser) {
-            if ((existingUser as any).isBlocked) {
-                throw new ForbiddenException('This account has been blocked. Please contact support.');
-            }
+    async register({ email: inputEmail, password, name, phone }: RegisterDto) {
+        const email = inputEmail.toLowerCase();
+        if (await this.usersService.findOneByEmail(email)) {
             throw new ConflictException('User already exists');
         }
 
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-        const hashedPassword = await bcrypt.hash(password, 10);
-
-        // Upsert into pending_registrations (so re-registrations update the OTP)
-        await this.pendingModel.findOneAndUpdate(
-            { email },
-            {
-                name,
-                email,
-                phone: phone || '',
-                password: hashedPassword,
-                otp,
-                otpExpires,
-                createdAt: new Date(),
-            },
-            { upsert: true, returnDocument: 'after' },
-        );
-
-        // Send verification email
-        await this.mailService.sendVerificationOTP(email, otp);
-
-        return {
-            message:
-                'Registration initiated. Please verify your email with the OTP sent.',
-        };
+        const challenge = newOtp(this.otpKey, ['register', email]);
+        const now = new Date();
+        try {
+            await this.pendingModel.updateOne(
+                { email, ...canIssueOtp() },
+                { $set: { name, email, phone: phone || '', password: await this.hashPassword(password),
+                    ...challenge.fields, createdAt: now, updatedAt: now } },
+                { upsert: true, timestamps: false, overwriteImmutable: true },
+            );
+        } catch (error) {
+            if ((error as { code?: number }).code === 11000) {
+                throw new HttpException('Wait before requesting another code', HttpStatus.TOO_MANY_REQUESTS);
+            }
+            throw error;
+        }
+        await this.mailService.sendVerificationOTP(email, challenge.code);
+        return { message: 'Registration initiated. Please verify your email with the OTP sent.' };
     }
 
-    async verifyRegistration(email: string, otp: string) {
-        email = email.toLowerCase();
-        // First check pending registrations
+    async verifyRegistration(inputEmail: string, otp: string) {
+        const email = inputEmail.toLowerCase();
         const pending = await this.pendingModel.findOne({ email }).exec();
-        if (!pending) {
-            // Fallback: check if user already exists (for admin-created users or legacy flow)
+        const invalid = () => new BadRequestException('Invalid or expired OTP');
+        if (pending) {
+            const filter = { _id: pending._id, ...unusedOtp(pending.otp) };
+            if (!otpMatches(this.otpKey, ['register', email], pending.otp, otp)) {
+                await this.pendingModel.updateOne(filter, { $inc: { otpAttempts: 1 } });
+                throw invalid();
+            }
+            const claimed = await this.pendingModel.findOneAndDelete(filter).exec();
+            if (!claimed) throw invalid();
+            await this.usersService.create({
+                name: claimed.name, email, phone: claimed.phone, password: claimed.password,
+                role: UserRole.STANDARD, isVerified: true,
+            });
+        } else {
             const user = await this.usersService.findOneByEmail(email);
-            if (!user) {
-                throw new NotFoundException('No pending registration found for this email');
-            }
-
-            // Legacy flow for existing unverified users
-            if (
-                !user.otp ||
-                user.otp !== otp ||
-                !user.otpExpires ||
-                user.otpExpires < new Date()
-            ) {
-                throw new BadRequestException('Invalid or expired OTP');
-            }
-
-            user.isVerified = true;
-            user.otp = undefined;
-            user.otpExpires = undefined;
-            user.otpPurpose = null;
-            await user.save();
-
-            return { message: 'Registration completed successfully' };
+            if (!user || user.requiresPasswordChange || user.isVerified) throw invalid();
+            await this.consumeUserOtp(user, 'verification', otp, { isVerified: true });
         }
-
-        // Verify OTP from pending registration
-        if (
-            !pending.otp ||
-            pending.otp !== otp ||
-            !pending.otpExpires ||
-            pending.otpExpires < new Date()
-        ) {
-            throw new BadRequestException('Invalid or expired OTP');
-        }
-
-        // Create the real user in the users collection
-        await this.usersService.create({
-            name: pending.name,
-            email: pending.email,
-            phone: pending.phone,
-            password: pending.password, // already hashed
-            role: UserRole.STANDARD,
-            isVerified: true,
-        });
-
-        // Remove from pending
-        await this.pendingModel.deleteOne({ email });
-
         return { message: 'Registration completed successfully' };
     }
 
-    async login(loginDto: any) {
-        const { email, password } = loginDto;
-
-        // Check if this is a username-based login (starts with $)
-        const isUsernameLogin = email && email.startsWith('$');
-        let user;
-
-        if (isUsernameLogin) {
-            const username = email.substring(1); // Remove the $ prefix
-            user = await this.usersService.findOneByUsername(username);
-
-            // Fallback: search for the full string in case it was stored with the $ prefix
-            if (!user) {
-                user = await this.usersService.findOneByUsername(email);
-            }
-
-            if (!user) {
-                throw new NotFoundException('Username not found');
-            }
+    async login({ email, password }: LoginDto) {
+        let user: UserDocument | null;
+        if (email.startsWith('$')) {
+            user = await this.usersService.findOneByUsername(email.slice(1)) ??
+                await this.usersService.findOneByUsername(email);
         } else {
             user = await this.usersService.findOneByEmail(email.toLowerCase());
-            if (!user) {
-                throw new NotFoundException('Email not found');
-            }
         }
-
-        const passwordMatch = await bcrypt.compare(password, user.password);
-        if (!passwordMatch) {
-            throw new UnauthorizedException('Incorrect password');
+        if (!user || !(await bcrypt.compare(password, user.password))) {
+            throw new UnauthorizedException('Invalid login credentials');
         }
-
-        if ((user as any).isBlocked) {
+        if (user.isBlocked) {
             throw new ForbiddenException('Your account has been blocked. Please contact support.');
         }
-
-        // Scanners skip password change and verification checks
-        if (user.role !== UserRole.SCANNER) {
-            // Admin-created users must change password on first login
-            if (user.requiresPasswordChange) {
-                throw new ForbiddenException({
-                    message: 'Please set your own password.',
-                    requiresPasswordChange: true,
-                    email: email,
-                });
-            }
-
-            if (!user.isVerified) {
-                const otp = Math.floor(100000 + Math.random() * 900000).toString();
-                const otpExpires = new Date(Date.now() + 10 * 60 * 1000);
-
-                user.otp = otp;
-                user.otpExpires = otpExpires;
-                user.otpPurpose = 'verification';
-                await user.save();
-
-                await this.mailService.sendVerificationOTP(user.email, otp);
-
-                throw new ForbiddenException({
-                    message:
-                        'Account not verified. A new verification code has been sent to your email.',
-                    requiresVerification: true,
-                });
-            }
+        if (user.role !== UserRole.SCANNER && user.requiresPasswordChange) {
+            throw new ForbiddenException({
+                message: 'Please set your own password.', requiresPasswordChange: true, email: user.email,
+            });
         }
+        if (!user.isVerified) {
+            await this.issueUserOtp(user, 'verification');
+            throw new ForbiddenException({
+                message: 'Account not verified. Check your email for the verification code.',
+                requiresVerification: true,
+            });
+        }
+        return this.authResult(user, 'Login successful');
+    }
 
-        const payload = { sub: user._id, role: user.role, tokenVersion: user.tokenVersion ?? 0 };
-        const token = this.jwtService.sign(payload);
+    async forgetPassword(email: string) {
+        const user = await this.usersService.findOneByEmail(email.toLowerCase());
+        if (user && !user.isBlocked && !user.requiresPasswordChange && user.role !== UserRole.SCANNER) {
+            await this.issueUserOtp(user, 'reset');
+        }
+        return { message: 'If the account is eligible, a password reset code was sent.' };
+    }
 
+    async resetPassword({ email, otp, newPassword }: ResetPasswordDto) {
+        const user = await this.usersService.findOneByEmail(email.toLowerCase());
+        if (!user || user.requiresPasswordChange) throw new BadRequestException('Invalid or expired OTP');
+        await this.consumeUserOtp(user, 'reset', otp, { password: await this.hashPassword(newPassword) }, true);
+        return { message: 'Password reset successfully' };
+    }
+
+    async submitNewPassword({ email, currentPassword, newPassword }: NewPasswordDto) {
+        const user = await this.usersService.findOneByEmail(email.toLowerCase());
+        if (!user || user.isBlocked || !user.requiresPasswordChange ||
+            !(await bcrypt.compare(currentPassword, user.password))) {
+            throw new UnauthorizedException('Invalid temporary password');
+        }
+        if (bcrypt.truncates(newPassword)) throw new BadRequestException('Password exceeds 72 UTF-8 bytes');
+        const sent = await this.issueUserOtp(user, 'activation', newPassword);
+        if (!sent) throw new HttpException('Wait before requesting another code', HttpStatus.TOO_MANY_REQUESTS);
+        return { message: 'Please verify with the OTP sent to your email.', email: user.email };
+    }
+
+    async verifyAndActivate({ email, otp, newPassword }: ResetPasswordDto) {
+        const user = await this.usersService.findOneByEmail(email.toLowerCase());
+        if (!user || !user.requiresPasswordChange) throw new BadRequestException('Invalid or expired OTP');
+        const activated = await this.consumeUserOtp(user, 'activation', otp, {
+            password: await this.hashPassword(newPassword), isVerified: true, requiresPasswordChange: false,
+        }, true, newPassword);
+        return this.authResult(activated, 'Account activated successfully!');
+    }
+
+    private async issueUserOtp(
+        user: UserDocument,
+        purpose: 'verification' | 'activation' | 'reset',
+        password = '',
+    ) {
+        const challenge = newOtp(this.otpKey, [purpose, String(user._id), user.email, password]);
+        if (!(await this.usersService.issueOtp(user, purpose, challenge.fields))) return false;
+        if (purpose === 'reset') {
+            await this.mailService.sendPasswordResetOTP(user.email, challenge.code);
+        } else {
+            await this.mailService.sendVerificationOTP(user.email, challenge.code);
+        }
+        return true;
+    }
+
+    private async consumeUserOtp(
+        user: UserDocument,
+        purpose: 'verification' | 'activation' | 'reset',
+        code: string,
+        changes: Parameters<UsersService['checkOtp']>[3],
+        revokeSessions = false,
+        password = '',
+    ) {
+        const context = [purpose, String(user._id), user.email, password];
+        const matches = otpMatches(this.otpKey, context, user.otp || '', code);
+        const result = await this.usersService.checkOtp(user, purpose, matches, changes, revokeSessions);
+        if (!result) throw new BadRequestException('Invalid or expired OTP');
+        return result;
+    }
+
+    private authResult(user: UserDocument, message: string) {
+        const token = this.jwtService.sign({
+            sub: user._id, role: user.role, tokenVersion: user.tokenVersion ?? 0,
+        });
         return {
-            message: 'Login successful',
-            token,
+            message, token,
             user: {
                 _id: user._id,
                 name: user.role === UserRole.SCANNER ? `$${user.name}` : user.name,
                 email: user.email || '',
                 role: user.role,
-                phone: (user as any).phone,
+                phone: user.phone,
                 profilePicture: user.profilePicture,
-                instapayNumber: (user as any).instapayNumber,
-                instapayQR: (user as any).instapayQR,
-                instapayLink: (user as any).instapayLink,
-                username: (user as any).username,
-            },
-        };
-    }
-
-    async forgetPassword(email: string) {
-        const user = await this.usersService.findOneByEmail(email.toLowerCase());
-        if (!user) {
-            throw new NotFoundException('User not found');
-        }
-
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        const otpExpires = new Date(Date.now() + 10 * 60 * 1000);
-
-        user.otp = otp;
-        user.otpExpires = otpExpires;
-        user.otpPurpose = 'reset';
-        await user.save();
-
-        await this.mailService.sendPasswordResetOTP(email, otp);
-
-        return { message: 'OTP sent to your email.' };
-    }
-
-    async resetPassword(resetDto: any) {
-        const { email, otp, newPassword } = resetDto;
-
-        const user = await this.usersService.findOneByEmail(email.toLowerCase());
-        if (!user) {
-            throw new NotFoundException('User not found');
-        }
-
-        if (
-            !user.otp ||
-            user.otp !== otp ||
-            user.otpPurpose !== 'reset' ||
-            !user.otpExpires ||
-            user.otpExpires < new Date()
-        ) {
-            throw new BadRequestException('Invalid or expired OTP');
-        }
-
-        user.password = await bcrypt.hash(newPassword, 10);
-        user.otp = undefined;
-        user.otpExpires = undefined;
-        user.otpPurpose = null;
-        user.tokenVersion = (user.tokenVersion || 0) + 1;
-        await user.save();
-
-        return { message: 'Password reset successfully' };
-    }
-
-    // Step 1: Admin-created user submits their new password (sends OTP after)
-    async submitNewPassword(submitDto: any) {
-        const { email, newPassword } = submitDto;
-
-        const user = await this.usersService.findOneByEmail(email.toLowerCase());
-        if (!user) {
-            throw new NotFoundException('User not found');
-        }
-
-        if (!user.requiresPasswordChange) {
-            throw new BadRequestException('User does not require password change');
-        }
-
-        user.password = await bcrypt.hash(newPassword, 10);
-
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        const otpExpires = new Date(Date.now() + 10 * 60 * 1000);
-
-        user.otp = otp;
-        user.otpExpires = otpExpires;
-        user.otpPurpose = 'activation';
-        await user.save();
-
-        this.mailService.sendVerificationOTP(email, otp).catch(err =>
-            console.error(`Failed to send verification email to ${email}:`, err.message)
-        );
-
-        return {
-            message: 'Password saved. Please verify with the OTP sent to your email.',
-            email: email,
-        };
-    }
-
-    // Step 2: Verify OTP and activate account
-    async verifyAndActivate(verifyDto: any) {
-        const { email, otp } = verifyDto;
-
-        const user = await this.usersService.findOneByEmail(email.toLowerCase());
-        if (!user) {
-            throw new NotFoundException('User not found');
-        }
-
-        if (!user.requiresPasswordChange) {
-            throw new BadRequestException('User does not require activation');
-        }
-
-        if (
-            !user.otp ||
-            user.otp !== otp ||
-            user.otpPurpose !== 'activation' ||
-            !user.otpExpires ||
-            user.otpExpires < new Date()
-        ) {
-            throw new BadRequestException('Invalid or expired OTP');
-        }
-
-        user.otp = undefined;
-        user.otpExpires = undefined;
-        user.otpPurpose = null;
-        user.isVerified = true;
-        user.requiresPasswordChange = false;
-        await user.save();
-
-        const payload = { sub: user._id, role: user.role, tokenVersion: user.tokenVersion ?? 0 };
-        const token = this.jwtService.sign(payload);
-
-        return {
-            message: 'Account activated successfully!',
-            token,
-            user: {
-                _id: user._id,
-                name: user.name,
-                email: user.email,
-                role: user.role,
-                phone: (user as any).phone,
-                profilePicture: user.profilePicture,
-                instapayNumber: (user as any).instapayNumber,
-                instapayQR: (user as any).instapayQR,
-                instapayLink: (user as any).instapayLink,
+                instapayNumber: user.instapayNumber,
+                instapayQR: user.instapayQR,
+                instapayLink: user.instapayLink,
+                username: user.username,
             },
         };
     }

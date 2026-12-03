@@ -121,30 +121,25 @@ const BookTicketPage = () => {
             setMyConfirmedSeats([]);
             try {
                 // Fetch event details
-                const eventPromise = api.get<any>(`/event/${eventId}`);
-
-                const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-
-                if (token) {
-                    const pendingResponse = await api.get('/booking/my-bookings?unpaidOnly=true');
-                    const unpaidBooking = findActiveUnpaidBookings(pendingResponse.data?.data)
-                        .find(booking => getUnpaidBookingEventId(booking) === eventId);
-                    if (unpaidBooking) {
-                        toast.info(t('events.paymentRedirect'));
-                        router.replace(`/bookings?payment=${unpaidBooking._id}`);
-                        return;
-                    }
+                const pendingResponse = await api.get('/booking/my-bookings?unpaidOnly=true');
+                const unpaidBooking = findActiveUnpaidBookings(pendingResponse.data?.data)
+                    .find(booking => getUnpaidBookingEventId(booking) === eventId);
+                if (unpaidBooking) {
+                    toast.info(t('events.paymentRedirect'));
+                    router.replace(`/bookings?payment=${unpaidBooking._id}`);
+                    return;
                 }
 
+                const eventPromise = api.get<any>(`/event/${eventId}`);
                 // Fetch theater seats eagerly
                 const seatsPromise = api.get<any>(`/booking/event/${eventId}/seats`).catch(e => null);
 
                 // Fetch active hold if logged in
-                const holdPromise = token ? api.get(`/booking/active-hold/${eventId}`).catch(e => null) : Promise.resolve(null);
+                const holdPromise = api.get(`/booking/active-hold/${eventId}`).catch(() => null);
 
-                const mySeatsPromise = token
-                    ? api.get<{ success: boolean; data: { currentSeats: SelectedSeat[] } }>(`/booking/event/${eventId}/my-seats`).catch(() => null)
-                    : Promise.resolve(null);
+                const mySeatsPromise = api
+                    .get<{ success: boolean; data: { currentSeats: SelectedSeat[] } }>(`/booking/event/${eventId}/my-seats`)
+                    .catch(() => null);
 
                 // Wait for all
                 const [eventResponse, seatsResponse, holdResponse, mySeatsResponse] = await Promise.all([
@@ -238,15 +233,12 @@ const BookTicketPage = () => {
     useEffect(() => {
         const releaseHoldReliably = () => {
             if (holdIdRef.current) {
-                const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
                 const url = `${API_BASE_URL}/booking/hold-seats/${holdIdRef.current}`;
 
                 // Use fetch with keepalive for maximum reliability on page close/refresh
                 fetch(url, {
                     method: 'DELETE',
-                    headers: {
-                        'Authorization': `Bearer ${token}`,
-                    },
+                    credentials: 'same-origin',
                     keepalive: true
                 }).catch(() => { });
             }

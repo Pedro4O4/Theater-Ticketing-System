@@ -73,8 +73,7 @@ const EventDetailsPage = ({ id }: EventDetailsPageProps) => {
                 const eventPromise = api.get(`/event/${id}`);
 
                 // Check logged in to fetch user bookings (optional)
-                const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-                const bookingsPromise = token ? api.get('/user/bookings').catch(e => null) : Promise.resolve(null);
+                const bookingsPromise = user ? api.get('/user/bookings').catch(() => null) : Promise.resolve(null);
 
                 // Fetch theater seats eagerly (we don't know if it's a theater event yet, but fetch anyway to save time)
                 const seatsPromise = api.get(`/booking/event/${id}/seats`).catch(e => null);
@@ -125,7 +124,7 @@ const EventDetailsPage = ({ id }: EventDetailsPageProps) => {
         };
 
         fetchAllData();
-    }, [id]);
+    }, [id, user]);
 
     const isPastDeadline = event?.cancellationDeadline
         ? new Date() > new Date(event.cancellationDeadline)

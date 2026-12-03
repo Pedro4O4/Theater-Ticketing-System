@@ -59,13 +59,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             }
         };
 
-        const hasStoredToken = typeof window !== 'undefined' && Boolean(localStorage.getItem('token'));
+        localStorage.removeItem('token');
+        localStorage.removeItem('isAuthenticated');
         window.addEventListener(AUTH_EXPIRED_EVENT, resetAuth);
-        if (hasStoredToken) {
-            fetchUser();
-        } else {
-            setLoading(false);
-        }
+        void fetchUser();
         return () => {
             active = false;
             window.removeEventListener(AUTH_EXPIRED_EVENT, resetAuth);
@@ -77,12 +74,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             const response = await api.post<AuthResponse>("/auth/login", credentials);
 
             if (response.data && response.data.success && response.data.data) {
-                const { user, token } = response.data.data;
+                const { user } = response.data.data;
                 setUser(user);
                 setAuthenticated(true);
-                if (token) {
-                    localStorage.setItem('token', token);
-                }
                 return { success: true, user };
             }
 
@@ -119,16 +113,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const logout = async () => {
         try {
             await api.post('/auth/logout');
+            clearStoredAuth();
             toast.success("Logged out successfully");
             return { success: true };
         } catch (error: any) {
-            // A local logout must still succeed when the server is offline or the token has expired.
-            toast.info("Signed out on this device.");
+            toast.error("Could not sign out. Please try again.");
             return { success: false, error: error.response?.data?.message || "Error logging out" };
-        } finally {
-            clearStoredAuth();
-            setUser(null);
-            setAuthenticated(false);
         }
     };
 

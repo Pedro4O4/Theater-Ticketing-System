@@ -3,13 +3,18 @@ import {
     NotFoundException,
     BadRequestException,
     ForbiddenException,
+    HttpException,
+    HttpStatus,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Event, EventDocument } from './schemas/event.schema';
 import { Booking, BookingDocument } from '../bookings/schemas/booking.schema';
 import { MailService } from '../mail/mail.service';
 import { UserRole } from '../users/schemas/user.schema';
+import { canIssueOtp, newOtp, otpMatches, unusedOtp } from '../auth/otp';
+import { assertImageReference } from '../config/image-data';
 
 const EVENT_STATUSES = ['approved', 'pending', 'declined'];
 const PRICED_SEAT_TYPES = ['standard', 'vip', 'premium', 'wheelchair'];
@@ -25,6 +30,7 @@ export class EventsService {
         @InjectModel(Event.name) private eventModel: Model<EventDocument>,
         @InjectModel(Booking.name) private bookingModel: Model<BookingDocument>,
         private mailService: MailService,
+        private config: ConfigService,
     ) { }
 
     async create(createDto: any, userId: string, role: string): Promise<EventDocument> {
@@ -53,6 +59,7 @@ export class EventsService {
             seatConfig,
             preBookedSeats,
         } = createDto;
+        assertImageReference(image);
 
         const isTheater = hasTheaterSeating === 'true' || hasTheaterSeating === true;
         const normalizedRequiresApproval = this.normalizeBoolean(requiresOrganizerApproval, true);
@@ -108,7 +115,7 @@ export class EventsService {
     }
 
     async findAll(): Promise<EventDocument[]> {
-        return this.eventModel.find().exec();
+        return this.eventModel.find().select('-otp -otpExpires').exec();
     }
 
     async findOne(id: string): Promise<EventDocument> {
@@ -124,7 +131,7 @@ export class EventsService {
     }
 
     async update(id: string, updateDto: any, user?: any): Promise<EventDocument> {
-        const event = await this.eventModel.findById(id).exec();
+        const event = await this.eventModel.findById(id).select('-otp -otpExpires').exec();
         if (!event) {
             throw new NotFoundException('Event not found');
         }
@@ -161,6 +168,7 @@ export class EventsService {
             updateDto.image = updateDto.imageUrl;
             delete updateDto.imageUrl;
         }
+        assertImageReference(updateDto.image);
 
         if (updateDto.status !== undefined) {
             updateDto.status = String(updateDto.status).toLowerCase();
@@ -375,14 +383,16 @@ export class EventsService {
             );
         }
 
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        const otpExpires = new Date(Date.now() + 10 * 60 * 1000);
-
-        event.otp = otp;
-        event.otpExpires = otpExpires;
-        await event.save();
-
-        await this.mailService.sendVerificationOTP(user.email, otp);
+        const context = ['delete-event', id, String(user._id)];
+        const challenge = newOtp(this.config.getOrThrow<string>('JWT_SECRET'), context);
+        const updated = await this.eventModel.updateOne(
+            { _id: event._id, status: 'approved', ...canIssueOtp() },
+            { $set: challenge.fields },
+        );
+        if (updated.modifiedCount !== 1) {
+            throw new HttpException('Wait before requesting another code', HttpStatus.TOO_MANY_REQUESTS);
+        }
+        await this.mailService.sendVerificationOTP(user.email, challenge.code);
     }
 
     async verifyDeletionOTP(id: string, otp: string, user: any): Promise<void> {
@@ -395,12 +405,10 @@ export class EventsService {
             throw new ForbiddenException('Only admins can verify event deletion OTPs');
         }
 
-        if (
-            !event.otp ||
-            event.otp !== otp ||
-            !event.otpExpires ||
-            event.otpExpires < new Date()
-        ) {
+        const claim = { _id: event._id, status: 'approved', ...unusedOtp(event.otp) };
+        const context = ['delete-event', id, String(user._id)];
+        if (!otpMatches(this.config.getOrThrow<string>('JWT_SECRET'), context, event.otp || '', otp)) {
+            if (event.otp) await this.eventModel.updateOne(claim, { $inc: { otpAttempts: 1 } });
             throw new BadRequestException('Invalid or expired OTP');
         }
 
@@ -412,8 +420,8 @@ export class EventsService {
             );
         }
 
-        await this.bookingModel.deleteMany({ eventId: event._id } as any).exec();
-        await this.eventModel.deleteOne({ _id: event._id }).exec();
+        const deleted = await this.eventModel.deleteOne(claim).exec();
+        if (deleted.deletedCount !== 1) throw new BadRequestException('Invalid or expired OTP');
     }
 
     async delete(id: string, user?: any): Promise<void> {

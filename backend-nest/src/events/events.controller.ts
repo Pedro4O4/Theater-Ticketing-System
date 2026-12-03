@@ -16,6 +16,8 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { UserRole } from '../users/schemas/user.schema';
+import { EventFieldsDto, UpdateEventDto, VerifyDeletionDto } from './event.dto';
+import { Throttle } from '@nestjs/throttler';
 
 @Controller('api/v1/event')
 export class EventsController {
@@ -24,7 +26,7 @@ export class EventsController {
     @Post()
     @UseGuards(JwtAuthGuard)
     async create(
-        @Body() createDto: any,
+        @Body() createDto: EventFieldsDto,
         @Req() req: any,
     ) {
         // Image is expected to be sent as base64 string in createDto.image
@@ -77,7 +79,7 @@ export class EventsController {
     @UseGuards(JwtAuthGuard)
     async update(
         @Param('id') id: string,
-        @Body() updateDto: any,
+        @Body() updateDto: UpdateEventDto,
         @Req() req: any,
     ) {
         // Image is expected to be sent as base64 string in updateDto.image
@@ -88,6 +90,7 @@ export class EventsController {
     @Post(':id/request-deletion-otp')
     @UseGuards(JwtAuthGuard)
     @HttpCode(HttpStatus.OK)
+    @Throttle({ default: { limit: 5, ttl: 60_000 } })
     async requestDeletionOTP(@Param('id') id: string, @Req() req: any) {
         await this.eventsService.requestDeletionOTP(id, req.user);
         return { success: true, message: 'OTP sent successfully' };
@@ -96,7 +99,8 @@ export class EventsController {
     @Post('verify-deletion-otp')
     @UseGuards(JwtAuthGuard)
     @HttpCode(HttpStatus.OK)
-    async verifyDeletionOTP(@Body('eventId') eventId: string, @Body('otp') otp: string, @Req() req: any) {
+    @Throttle({ default: { limit: 15, ttl: 60_000 } })
+    async verifyDeletionOTP(@Body() { eventId, otp }: VerifyDeletionDto, @Req() req: any) {
         await this.eventsService.verifyDeletionOTP(eventId, otp, req.user);
         return { success: true, message: 'Event deleted successfully' };
     }

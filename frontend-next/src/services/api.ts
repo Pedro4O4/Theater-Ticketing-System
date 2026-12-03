@@ -16,17 +16,6 @@ const api = axios.create({
     timeout: 30000, // 30 seconds timeout (allows large base64 image uploads)
 });
 
-// Add interceptor to send token from localStorage (fallback for when cookies are blocked)
-api.interceptors.request.use((config) => {
-    if (typeof window !== 'undefined') {
-        const token = localStorage.getItem('token');
-        if (token) {
-            config.headers.Authorization = `Bearer ${token}`;
-        }
-    }
-    return config;
-});
-
 api.interceptors.response.use(
     (response) => response,
     (error) => {
