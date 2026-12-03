@@ -1,14 +1,15 @@
 "use client";
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import api from "@/services/api";
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FiSearch, FiCalendar, FiUser, FiArrowRight, FiCamera } from 'react-icons/fi';
+import { FiSearch, FiCalendar, FiUser, FiArrowRight, FiCamera, FiClock, FiCreditCard, FiRefreshCw } from 'react-icons/fi';
 import { useAuth } from '@/auth/AuthContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import EventCard from '@/components/Event Components/EventCard';
 import { Event } from '@/types/event';
+import { findActiveUnpaidBookings, getUnpaidBookingEventId, UnpaidBooking } from '@/utils/unpaidBooking';
 import '@/components/Event Components/EventList.css';
 
 const EventListPage = () => {
@@ -19,10 +20,54 @@ const EventListPage = () => {
     const [myEvents, setMyEvents] = useState<Event[]>([]);
     const [scanDropdownOpen, setScanDropdownOpen] = useState(false);
     const [scanEventsLoading, setScanEventsLoading] = useState(false);
+    const [unpaidBookings, setUnpaidBookings] = useState<UnpaidBooking[]>([]);
+    const [paymentCheckLoading, setPaymentCheckLoading] = useState(true);
+    const [paymentCheckError, setPaymentCheckError] = useState(false);
+    const [now, setNow] = useState(() => Date.now());
+    const paymentRequestId = useRef(0);
     const scanDropdownRef = useRef<HTMLDivElement>(null);
     const router = useRouter();
     const { user, loading: authLoading } = useAuth();
     const { t } = useLanguage();
+
+    const refreshUnpaidBooking = useCallback(async () => {
+        const requestId = ++paymentRequestId.current;
+        if (user?.role !== 'Standard User') {
+            setUnpaidBookings([]);
+            setPaymentCheckLoading(false);
+            setPaymentCheckError(false);
+            return;
+        }
+        setPaymentCheckLoading(true);
+        try {
+            const response = await api.get('/booking/my-bookings?unpaidOnly=true');
+            if (requestId !== paymentRequestId.current) return;
+            setUnpaidBookings(findActiveUnpaidBookings(response.data?.data));
+            setPaymentCheckError(false);
+        } catch {
+            if (requestId === paymentRequestId.current) setPaymentCheckError(true);
+        } finally {
+            if (requestId === paymentRequestId.current) setPaymentCheckLoading(false);
+        }
+    }, [user?._id, user?.role]);
+
+    useEffect(() => {
+        if (authLoading) return;
+        void refreshUnpaidBooking();
+    }, [authLoading, refreshUnpaidBooking]);
+
+    useEffect(() => {
+        const tick = () => setNow(Date.now());
+        const refreshOnFocus = () => void refreshUnpaidBooking();
+        const interval = setInterval(tick, 1000);
+        window.addEventListener('focus', refreshOnFocus);
+        return () => {
+            clearInterval(interval);
+            window.removeEventListener('focus', refreshOnFocus);
+        };
+    }, [refreshUnpaidBooking]);
+
+    const activeUnpaidBookings = unpaidBookings.filter(booking => new Date(booking.pendingExpiresAt).getTime() > now);
 
     // Fetch events immediately — no dependency on auth state
     useEffect(() => {
@@ -149,6 +194,34 @@ const EventListPage = () => {
                         </motion.div>
                     )}
 
+                    {user?.role === 'Standard User' && activeUnpaidBookings.map(booking => {
+                        const pendingEventId = getUnpaidBookingEventId(booking);
+                        const pendingEventTitle = (typeof booking.eventId === 'object' && booking.eventId.title)
+                            || events.find(event => event._id === pendingEventId)?.title || t('events.paymentTickets');
+                        const paymentSecondsLeft = Math.max(0, Math.ceil((new Date(booking.pendingExpiresAt).getTime() - now) / 1000));
+                        const paymentTimeLeft = paymentSecondsLeft >= 3600
+                            ? `${Math.floor(paymentSecondsLeft / 3600)}:${String(Math.floor((paymentSecondsLeft % 3600) / 60)).padStart(2, '0')}:${String(paymentSecondsLeft % 60).padStart(2, '0')}`
+                            : `${Math.floor(paymentSecondsLeft / 60)}:${String(paymentSecondsLeft % 60).padStart(2, '0')}`;
+                        return <div key={booking._id} className="pending-payment-notice" role="status">
+                            <div className="pending-payment-icon"><FiCreditCard size={22} /></div>
+                            <div className="pending-payment-copy">
+                                <strong>{t('events.paymentTitle')}</strong>
+                                <span>{pendingEventTitle}. {t('events.paymentDescription')}</span>
+                            </div>
+                            <div className="pending-payment-actions">
+                                <span className="pending-payment-timer" aria-label={t('events.paymentTimeRemaining')}><FiClock size={16} /> {paymentTimeLeft}</span>
+                                <Link href={`/bookings?payment=${booking._id}`} className="pending-payment-link">{t('events.paymentAction')} <FiArrowRight size={17} /></Link>
+                            </div>
+                        </div>;
+                    })}
+
+                    {user?.role === 'Standard User' && paymentCheckError && activeUnpaidBookings.length === 0 && (
+                        <div className="pending-payment-notice pending-payment-error" role="alert">
+                            <span>{t('events.paymentError')}</span>
+                            <button type="button" onClick={() => void refreshUnpaidBooking()}><FiRefreshCw size={16} /> {t('events.paymentRetry')}</button>
+                        </div>
+                    )}
+
                     <div className="actions-bar">
                         <div className="search-wrapper">
                             <FiSearch className="search-icon" />
@@ -244,11 +317,14 @@ const EventListPage = () => {
                 {!loading && !error && (
                     <motion.div className="events-grid" variants={containerVariants} initial="hidden" animate="visible">
                         {filteredEvents.length > 0 ? (
-                            filteredEvents.map((event, index) => (
-                                <motion.div key={event._id} className="event-card-wrapper" variants={itemVariants}>
-                                    <EventCard event={event} index={index} />
-                                </motion.div>
-                            ))
+                            filteredEvents.map((event, index) => {
+                                const unpaidForEvent = activeUnpaidBookings.some(booking => getUnpaidBookingEventId(booking) === event._id);
+                                const bookingBlocked = authLoading || (user?.role === 'Standard User' && (paymentCheckLoading || paymentCheckError || unpaidForEvent));
+                                const bookingBlockedReason = unpaidForEvent ? t('events.paymentBlocked') : paymentCheckError ? t('events.paymentUnavailable') : t('events.paymentCheck');
+                                return <motion.div key={event._id} className="event-card-wrapper" variants={itemVariants}>
+                                    <EventCard event={event} index={index} bookingBlocked={bookingBlocked} bookingBlockedReason={bookingBlockedReason} />
+                                </motion.div>;
+                            })
                         ) : (
                             <motion.div className="no-events" initial={{ opacity: 0 }} animate={{ opacity: 1 }}><span className="no-events-icon">🎭</span><h3>{t('events.noEventsFound')}</h3><p>{searchTerm ? `${t('events.noMatch')} "${searchTerm}"` : t('events.checkLater')}</p></motion.div>
                         )}

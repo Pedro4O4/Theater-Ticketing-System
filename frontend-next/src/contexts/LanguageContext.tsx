@@ -1,6 +1,5 @@
 'use client';
 import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
-import api from '@/services/api';
 
 export type Language = 'en' | 'ar';
 
@@ -194,6 +193,17 @@ const translations: Record<Language, Record<string, string>> = {
         'events.event': 'event',
         'events.events': 'events',
         'events.welcomeBack': 'Welcome back,',
+        'events.paymentTitle': 'Complete your ticket payment',
+        'events.paymentTickets': 'Your tickets',
+        'events.paymentDescription': 'Upload your receipt before the timer ends to keep your reservation.',
+        'events.paymentRedirect': 'Finish payment and upload your receipt before booking more seats for this event.',
+        'events.paymentAction': 'Complete payment',
+        'events.paymentBlocked': 'Complete payment first',
+        'events.paymentUnavailable': 'Booking unavailable',
+        'events.paymentCheck': 'Checking bookings',
+        'events.paymentError': 'Booking status is unavailable. Try again before booking new tickets.',
+        'events.paymentRetry': 'Retry',
+        'events.paymentTimeRemaining': 'Payment time remaining',
         'events.previousEvents': 'Previous Events',
         'events.backToActive': 'Back to Active Events',
         'events.previousTitle': 'Previous Events',
@@ -561,6 +571,17 @@ const translations: Record<Language, Record<string, string>> = {
         'events.event': 'عرض مسرحي',
         'events.events': 'عروض مسرحية',
         'events.welcomeBack': 'مرحباً بعودتك،',
+        'events.paymentTitle': 'الدفع الأول قبل أي حجز آخر',
+        'events.paymentTickets': 'تذاكرك',
+        'events.paymentDescription': 'ارفع صورة إيصال الدفع قبل انتهاء الوقت للحفاظ على الحجز.',
+        'events.paymentRedirect': 'أكمل الدفع وارفع صورة الإيصال قبل حجز كراسي أخرى في نفس العرض.',
+        'events.paymentAction': 'إكمال الدفع',
+        'events.paymentBlocked': 'ادفع أولاً قبل حجز تذاكر أخرى',
+        'events.paymentUnavailable': 'الحجز غير متاح الآن',
+        'events.paymentCheck': 'جارٍ التحقق من الحجوزات',
+        'events.paymentError': 'تعذر التحقق من حالة الحجز. حاول مرة أخرى قبل حجز تذاكر جديدة.',
+        'events.paymentRetry': 'إعادة المحاولة',
+        'events.paymentTimeRemaining': 'الوقت المتبقي للدفع',
         'events.previousEvents': 'العروض السابقة',
         'events.backToActive': 'العودة إلى العروض المسرحية النشطة',
         'events.previousTitle': 'العروض المسرحية السابقة',
@@ -762,24 +783,24 @@ const translations: Record<Language, Record<string, string>> = {
 // ─── Context ─────────────────────────────────────────────────────────────────
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
 
+const applyLanguageToDOM = (lang: Language) => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    localStorage.setItem('language', lang);
+};
+
 export const LanguageProvider = ({ children }: { children: ReactNode }) => {
     const [language, setLangState] = useState<Language>('en');
 
     useEffect(() => {
         const saved = (localStorage.getItem('language') ?? 'en') as Language;
         const lang: Language = saved === 'ar' ? 'ar' : 'en';
-        applyToDOM(lang);
+        applyLanguageToDOM(lang);
         setLangState(lang);
     }, []);
 
-    const applyToDOM = (lang: Language) => {
-        document.documentElement.lang = lang;
-        document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
-        localStorage.setItem('language', lang);
-    };
-
     const setLanguage = async (lang: Language) => {
-        applyToDOM(lang);
+        applyLanguageToDOM(lang);
         setLangState(lang);
     };
 

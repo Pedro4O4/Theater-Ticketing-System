@@ -33,6 +33,9 @@ export interface Event {
     organizerId?: string | Organizer;
     theaterId?: string;
     hasTheaterSeating: boolean;
+    requiresOrganizerApproval?: boolean;
+    paymentDeadlineMinutes?: number;
+    seatHoldDeadlineMinutes?: number;
     seatPricing?: SeatPricing[];
     seatConfig?: any[];
 }

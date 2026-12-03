@@ -6,6 +6,7 @@ import api from '@/services/api';
 import ConfirmationDialog from '../AdminComponent/ConfirmationDialog';
 import CancelSeatsModal from './CancelSeatsModal';
 import RequestCancellationModal from './RequestCancellationModal';
+import { getSafeExternalUrl } from '@/utils/url';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FiCalendar, FiMapPin, FiClock, FiTrash2, FiEye, FiAlertCircle, FiCheckCircle, FiUploadCloud, FiGrid, FiCopy, FiRotateCcw, FiExternalLink } from 'react-icons/fi';
 import { toast } from 'react-toastify';
@@ -84,7 +85,20 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
 
     useEffect(() => {
         fetchBookings();
+        // Both current and previous booking routes mount separate component instances.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    useEffect(() => {
+        if (loading || isPrevious) return;
+        const paymentId = new URLSearchParams(window.location.search).get('payment');
+        if (!paymentId) return;
+        const target = document.getElementById(`pending-payment-${paymentId}`);
+        if (target) {
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            target.focus({ preventScroll: true });
+        }
+    }, [loading, bookings, isPrevious]);
 
     useEffect(() => {
         const updateTimers = () => {
@@ -190,7 +204,6 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
 
             setEventDetails(events);
             setBookings(relevantBookings);
-            console.log('DEBUG: eventDetails populated:', events);
         } catch (err: any) {
             console.error("Error fetching bookings:", err);
             setError(err.response?.data?.message || "Failed to load bookings");
@@ -414,10 +427,11 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
                             const timeLeft = timers[booking._id];
                             const instapayQR = event?.organizerId?.instapayQR;
                             const instapayNumber = event?.organizerId?.instapayNumber ?? '';
-                            const instapayLink = event?.organizerId?.instapayLink ?? '';
+                            const instapayLink = getSafeExternalUrl(event?.organizerId?.instapayLink);
 
                             return (
-                                <div key={booking._id} style={{
+                                <div key={booking._id} id={`pending-payment-${booking._id}`} tabIndex={-1} style={{
+                                    scrollMarginTop: '90px',
                                     padding: '20px', borderRadius: '16px', marginBottom: '14px',
                                     background: 'rgba(0,0,0,0.2)', border: '1px solid rgba(255,255,255,0.08)'
                                 }}>

@@ -11,6 +11,14 @@ import { Booking, BookingDocument } from '../bookings/schemas/booking.schema';
 import { MailService } from '../mail/mail.service';
 import { UserRole } from '../users/schemas/user.schema';
 
+const EVENT_STATUSES = ['approved', 'pending', 'declined'];
+const PRICED_SEAT_TYPES = ['standard', 'vip', 'premium', 'wheelchair'];
+const DEFAULT_PAYMENT_DEADLINE_MINUTES = 30;
+const MIN_PAYMENT_DEADLINE_MINUTES = 1;
+const MAX_PAYMENT_DEADLINE_MINUTES = 7 * 24 * 60;
+const DEFAULT_SEAT_HOLD_DEADLINE_MINUTES = 3;
+const MAX_SEAT_HOLD_DEADLINE_MINUTES = 24 * 60;
+
 @Injectable()
 export class EventsService {
     constructor(
@@ -38,12 +46,20 @@ export class EventsService {
             image,
             theater,
             hasTheaterSeating,
+            requiresOrganizerApproval,
+            paymentDeadlineMinutes,
+            seatHoldDeadlineMinutes,
             seatPricing,
             seatConfig,
             preBookedSeats,
         } = createDto;
 
         const isTheater = hasTheaterSeating === 'true' || hasTheaterSeating === true;
+        const normalizedRequiresApproval = this.normalizeBoolean(requiresOrganizerApproval, true);
+        const normalizedPaymentDeadline = this.normalizePaymentDeadlineMinutes(paymentDeadlineMinutes);
+        const normalizedSeatHoldDeadline = this.normalizeSeatHoldDeadlineMinutes(seatHoldDeadlineMinutes);
+        const normalizedSeatPricing = this.normalizeSeatPricing(seatPricing);
+        const normalizedSeatConfig = this.normalizeSeatConfig(seatConfig);
 
         // Convert preBookedSeats to bookedSeats format (no bookingId = organizer-reserved)
         const bookedSeats = [];
@@ -73,16 +89,22 @@ export class EventsService {
             image: image || 'default-image.jpg',
             theater: isTheater ? theater : null,
             hasTheaterSeating: isTheater,
-            seatPricing: typeof seatPricing === 'string' ? JSON.parse(seatPricing) : seatPricing || [],
-            seatConfig: typeof seatConfig === 'string' ? JSON.parse(seatConfig) : seatConfig || [],
+            requiresOrganizerApproval: normalizedRequiresApproval,
+            paymentDeadlineMinutes: normalizedPaymentDeadline,
+            seatHoldDeadlineMinutes: normalizedSeatHoldDeadline,
+            seatPricing: normalizedSeatPricing,
+            seatConfig: normalizedSeatConfig,
             bookedSeats,
         });
 
-        return event.save();
+        return this.saveEvent(event);
     }
 
     async findAllApproved(): Promise<EventDocument[]> {
-        return this.eventModel.find({ status: 'approved' }).exec();
+        return this.eventModel
+            .find({ status: 'approved' })
+            .select('-otp -otpExpires -bookedSeats')
+            .exec();
     }
 
     async findAll(): Promise<EventDocument[]> {
@@ -90,7 +112,11 @@ export class EventsService {
     }
 
     async findOne(id: string): Promise<EventDocument> {
-        const event = await this.eventModel.findById(id).populate('organizerId', 'name instapayNumber instapayQR instapayLink').exec();
+        const event = await this.eventModel
+            .findById(id)
+            .select('-otp -otpExpires -bookedSeats')
+            .populate('organizerId', 'name instapayNumber instapayQR instapayLink')
+            .exec();
         if (!event) {
             throw new NotFoundException('Event not found');
         }
@@ -126,29 +152,90 @@ export class EventsService {
             }
         }
 
+        if (updateDto.venue !== undefined && updateDto.location === undefined) {
+            updateDto.location = updateDto.venue;
+            delete updateDto.venue;
+        }
+
+        if (updateDto.imageUrl !== undefined) {
+            updateDto.image = updateDto.imageUrl;
+            delete updateDto.imageUrl;
+        }
+
+        if (updateDto.status !== undefined) {
+            updateDto.status = String(updateDto.status).toLowerCase();
+            if (!EVENT_STATUSES.includes(updateDto.status)) {
+                throw new BadRequestException('Invalid event status');
+            }
+        }
+
+        const isAdmin = user?.role === UserRole.ADMIN;
+        const protectedFields = ['organizerId', 'bookedSeats', 'remainingTickets', 'otp', 'otpExpires'];
+        const attemptedProtectedField = protectedFields.find(field => updateDto[field] !== undefined);
+        if (attemptedProtectedField) {
+            throw new ForbiddenException(`Event field ${attemptedProtectedField} is managed by the server`);
+        }
+        if (updateDto.status !== undefined && !isAdmin) {
+            throw new ForbiddenException('Only admins can change event approval status');
+        }
+
+        const allowedFields = new Set([
+            'title', 'description', 'date', 'startTime', 'endTime', 'cancellationDeadline',
+            'location', 'category', 'ticketPrice', 'totalTickets', 'image', 'theater',
+            'hasTheaterSeating', 'requiresOrganizerApproval', 'paymentDeadlineMinutes',
+            'seatHoldDeadlineMinutes', 'seatPricing', 'seatConfig', 'preBookedSeats', 'status',
+            'venue', 'imageUrl',
+        ]);
+        updateDto = Object.fromEntries(
+            Object.entries(updateDto).filter(([field]) => allowedFields.has(field)),
+        );
+
         if (updateDto.hasTheaterSeating !== undefined) {
             updateDto.hasTheaterSeating =
                 updateDto.hasTheaterSeating === 'true' ||
                 updateDto.hasTheaterSeating === true;
         }
 
-        if (updateDto.seatPricing && typeof updateDto.seatPricing === 'string') {
-            try {
-                updateDto.seatPricing = JSON.parse(updateDto.seatPricing);
-            } catch (e) { }
+        if (updateDto.requiresOrganizerApproval !== undefined) {
+            updateDto.requiresOrganizerApproval = this.normalizeBoolean(
+                updateDto.requiresOrganizerApproval,
+                true,
+            );
         }
 
-        if (updateDto.seatConfig && typeof updateDto.seatConfig === 'string') {
-            try {
-                updateDto.seatConfig = JSON.parse(updateDto.seatConfig);
-            } catch (e) { }
+        if (updateDto.paymentDeadlineMinutes !== undefined) {
+            updateDto.paymentDeadlineMinutes = this.normalizePaymentDeadlineMinutes(
+                updateDto.paymentDeadlineMinutes,
+            );
+        }
+
+        if (updateDto.seatHoldDeadlineMinutes !== undefined) {
+            updateDto.seatHoldDeadlineMinutes = this.normalizeSeatHoldDeadlineMinutes(
+                updateDto.seatHoldDeadlineMinutes,
+            );
+        }
+
+        if (updateDto.ticketPrice !== undefined) {
+            updateDto.ticketPrice = Number(updateDto.ticketPrice) || 0;
+        }
+
+        if (updateDto.totalTickets !== undefined) {
+            updateDto.totalTickets = Number(updateDto.totalTickets) || 0;
+        }
+
+        if (updateDto.seatPricing !== undefined) {
+            updateDto.seatPricing = this.normalizeSeatPricing(updateDto.seatPricing);
+        }
+
+        if (updateDto.seatConfig !== undefined) {
+            updateDto.seatConfig = this.normalizeSeatConfig(updateDto.seatConfig);
         }
 
         // Handle preBookedSeats: replace organizer-reserved seats (those without bookingId)
-        if (updateDto.preBookedSeats && Array.isArray(updateDto.preBookedSeats)) {
-            // Keep booking-linked seats, replace organizer-reserved ones
+        if (Array.isArray(updateDto.preBookedSeats)) {
+            // Keep booking/hold-linked seats, replace only organizer reservations.
             const bookingLinkedSeats = (event.bookedSeats || []).filter(
-                (s: any) => s.bookingId,
+                (s: any) => s.bookingId || s.holdId,
             );
             const newOrganizerSeats = updateDto.preBookedSeats.map((s: any) => ({
                 row: s.row,
@@ -161,7 +248,114 @@ export class EventsService {
         }
 
         Object.assign(event, updateDto);
-        return event.save();
+        return this.saveEvent(event);
+    }
+
+    private parseArrayField(value: any, fieldName: string): any[] {
+        if (value === undefined || value === null || value === '') {
+            return [];
+        }
+
+        if (typeof value === 'string') {
+            try {
+                const parsed = JSON.parse(value);
+                if (!Array.isArray(parsed)) {
+                    throw new Error();
+                }
+                return parsed;
+            } catch {
+                throw new BadRequestException(`Invalid ${fieldName}`);
+            }
+        }
+
+        if (!Array.isArray(value)) {
+            throw new BadRequestException(`Invalid ${fieldName}`);
+        }
+
+        return value;
+    }
+
+    private normalizeSeatPricing(value: any): any[] {
+        return this.parseArrayField(value, 'seatPricing')
+            .filter((item: any) => PRICED_SEAT_TYPES.includes(String(item?.seatType || '').toLowerCase()))
+            .map((item: any) => ({
+                seatType: String(item.seatType).toLowerCase(),
+                price: Number(item.price) || 0,
+            }));
+    }
+
+    private normalizeSeatConfig(value: any): any[] {
+        return this.parseArrayField(value, 'seatConfig').map((item: any) => ({
+            row: item.row,
+            seatNumber: Number(item.seatNumber),
+            section: item.section || 'main',
+            seatType: String(item.seatType || 'standard').toLowerCase(),
+            seatLabel: item.seatLabel || '',
+        }));
+    }
+
+    private normalizeBoolean(value: any, defaultValue: boolean): boolean {
+        if (value === undefined || value === null || value === '') {
+            return defaultValue;
+        }
+        if (typeof value === 'boolean') {
+            return value;
+        }
+        const normalized = String(value).trim().toLowerCase();
+        if (['true', '1', 'yes', 'on'].includes(normalized)) {
+            return true;
+        }
+        if (['false', '0', 'no', 'off'].includes(normalized)) {
+            return false;
+        }
+        return defaultValue;
+    }
+
+    private normalizePaymentDeadlineMinutes(value: any): number {
+        const minutes = Number(value);
+        if (!Number.isFinite(minutes)) {
+            return DEFAULT_PAYMENT_DEADLINE_MINUTES;
+        }
+        return Math.min(
+            MAX_PAYMENT_DEADLINE_MINUTES,
+            Math.max(MIN_PAYMENT_DEADLINE_MINUTES, Math.floor(minutes)),
+        );
+    }
+
+    private normalizeSeatHoldDeadlineMinutes(value: any): number {
+        const minutes = Number(value);
+        if (!Number.isFinite(minutes)) {
+            return DEFAULT_SEAT_HOLD_DEADLINE_MINUTES;
+        }
+        return Math.min(
+            MAX_SEAT_HOLD_DEADLINE_MINUTES,
+            Math.max(MIN_PAYMENT_DEADLINE_MINUTES, Math.floor(minutes)),
+        );
+    }
+
+    private async saveEvent(event: EventDocument): Promise<EventDocument> {
+        try {
+            this.syncTheaterRemainingTickets(event);
+            return await event.save();
+        } catch (err: any) {
+            if (err?.name === 'ValidationError' || err?.name === 'CastError') {
+                throw new BadRequestException(err.message);
+            }
+            throw err;
+        }
+    }
+
+    private syncTheaterRemainingTickets(event: EventDocument): void {
+        if (!event.hasTheaterSeating) {
+            return;
+        }
+
+        const totalTickets = Number(event.totalTickets || 0);
+        const bookedSeatsCount = Array.isArray(event.bookedSeats)
+            ? event.bookedSeats.length
+            : 0;
+
+        event.remainingTickets = Math.max(0, totalTickets - bookedSeatsCount);
     }
 
     async requestDeletionOTP(id: string, user: any): Promise<void> {
@@ -191,10 +385,14 @@ export class EventsService {
         await this.mailService.sendVerificationOTP(user.email, otp);
     }
 
-    async verifyDeletionOTP(id: string, otp: string): Promise<void> {
+    async verifyDeletionOTP(id: string, otp: string, user: any): Promise<void> {
         const event = await this.eventModel.findById(id).exec();
         if (!event) {
             throw new NotFoundException('Event not found');
+        }
+
+        if (user?.role !== UserRole.ADMIN) {
+            throw new ForbiddenException('Only admins can verify event deletion OTPs');
         }
 
         if (
@@ -267,26 +465,21 @@ export class EventsService {
             };
         }
 
+        const confirmedBookings = await this.bookingModel.aggregate([
+            { $match: { eventId: { $in: events.map(event => event._id) }, status: 'confirmed' } },
+            { $group: { _id: '$eventId', ticketsSold: { $sum: '$numberOfTickets' }, revenue: { $sum: '$totalPrice' } } },
+        ]).exec();
+        const totalsByEvent = new Map(confirmedBookings.map(total => [String(total._id), total]));
+
         const analytics = events.map((event) => {
-            const ticketsSold = event.totalTickets - event.remainingTickets;
+            const totals = totalsByEvent.get(String(event._id));
+            const ticketsSold = totals?.ticketsSold || 0;
             const percentageSold =
                 event.totalTickets > 0
                     ? (ticketsSold / event.totalTickets) * 100
                     : 0;
 
-            // For theater-seated events, revenue is the sum of prices from booked seats.
-            // For non-seated events, use ticketPrice * ticketsSold.
-            let revenue: number;
-            if (event.hasTheaterSeating && event.bookedSeats && event.seatPricing?.length > 0) {
-                // We can't access selectedSeats here easily, so approximate using
-                // the average seat price across all pricing tiers.
-                const avgPrice =
-                    event.seatPricing.reduce((s: number, p: any) => s + (p.price || 0), 0) /
-                    (event.seatPricing.length || 1);
-                revenue = ticketsSold * avgPrice;
-            } else {
-                revenue = ticketsSold * event.ticketPrice;
-            }
+            const revenue = totals?.revenue || 0;
 
             return {
                 eventId: event._id,

@@ -25,6 +25,7 @@ interface SeatSelectorProps {
     maxSeats?: number;
     readOnly?: boolean;
     highlightedSeats?: { row: string; seatNumber: number; section: string }[];
+    isRTL?: boolean;
     initialSeatsData?: any;
 }
 
@@ -34,6 +35,7 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
     maxSeats = 10,
     readOnly = false,
     highlightedSeats = [],
+    isRTL = false,
     initialSeatsData
 }) => {
     const [loading, setLoading] = useState(!initialSeatsData);
@@ -46,10 +48,19 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
     const [activeSection, setActiveSection] = useState<'main' | 'balcony'>('main');
     const containerRef = React.useRef<HTMLDivElement>(null);
 
+    // Seed from the page's eager request, then keep polling server authority.
+    // An initial snapshot must never disable live availability updates.
+    useEffect(() => {
+        if (!initialSeatsData) return;
+        setTheaterData(initialSeatsData.theater || null);
+        setSeats(initialSeatsData.seats || []);
+        setSeatPricing(initialSeatsData.seatPricing || []);
+        setLoading(false);
+        setError(null);
+    }, [eventId, initialSeatsData]);
+
     // Fetch seat availability
     useEffect(() => {
-        if (initialSeatsData && !loading) return; // For initial load only if provided
-
         const fetchSeats = async (isPoll = false) => {
             try {
                 if (!isPoll) setLoading(true);
@@ -60,11 +71,17 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                     setTheaterData(data.theater);
                     
                     // Atomic update to prevent jerky UI
-                    setSeats(prevSeats => {
-                        // If it's a poll, only update if data changed (optional optimization)
-                        return data.seats;
-                    });
+                    setSeats(data.seats);
                     setSeatPricing(data.seatPricing);
+                    // Do not leave a stale, newly unavailable seat selected in the UI.
+                    setSelectedSeats((previous) => previous.filter((selected) => {
+                        const current = data.seats.find((seat: Seat) =>
+                            seat.section === selected.section &&
+                            seat.row === selected.row &&
+                            seat.seatNumber === selected.seatNumber,
+                        );
+                        return current && !current.isBooked && !current.isPending && current.isActive;
+                    }));
                 }
             } catch (err: any) {
                 console.error('Error fetching seats:', err);
@@ -74,7 +91,9 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
             }
         };
 
-        fetchSeats();
+        if (!initialSeatsData) {
+            fetchSeats();
+        }
 
         // Implement Polling to prevent "Ghost" seats
         const pollInterval = setInterval(() => {
@@ -84,7 +103,7 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
         }, 10000); // 10 seconds
 
         return () => clearInterval(pollInterval);
-    }, [eventId, readOnly]);
+    }, [eventId, initialSeatsData, readOnly]);
 
     // Group seats by SECTION and ROW for easy lookup
     const seatMap = useMemo(() => {
@@ -116,8 +135,11 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
         const floor = section === 'balcony' ? theaterData.layout.balcony : theaterData.layout.mainFloor;
         if (!floor) return [];
 
-        const prefix = section === 'balcony' ? 'BALC-' : '';
-        const labels = generateRowLabels(floor.rows, prefix);
+        // The backend validates against the configured labels. Re-generating labels here
+        // caused valid custom layouts (and some balconies) to render as empty seats.
+        const labels = Array.isArray(floor.rowLabels) && floor.rowLabels.length > 0
+            ? floor.rowLabels.map(String)
+            : generateRowLabels(floor.rows, section === 'balcony' ? 'BALC-' : '');
         const stagePos = theaterData.layout.stage?.position || 'top';
 
         return stagePos === 'bottom' ? [...labels].reverse() : labels;
@@ -248,7 +270,9 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
             clearTimeout(resizeTimer);
             window.removeEventListener('resize', handleResize);
         };
-    }, [theaterData]);
+    // Main floor and balcony can have different dimensions. Recalculate both
+    // scale and reserved height whenever the user switches sections.
+    }, [theaterData, activeSection]);
 
     // Render single seat
     const renderSeatSlot = (section: string, rowLabel: string, seatNum: number) => {
@@ -283,7 +307,6 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                 s.seatNumber === seat.seatNumber &&
                 s.section === seat.section
         );
-
         const typeColors = SEAT_TYPE_COLORS[seat.seatType] || SEAT_TYPE_COLORS.standard;
         // isPending takes priority over isBooked (backend marks pending seats as booked too)
         const isPending = seat.isPending && !isHighlighted;
@@ -305,11 +328,16 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
         } : {};
 
         const isSeatDisabled = isConfirmedBooked || isPending || !seat.isActive || readOnly || isHighlighted;
+        const seatTitle = isHighlighted
+            ? (isRTL ? `مقعدك في هذا العرض ${seat.row} ${seat.seatNumber}` : `Your seat in this event ${seat.row} ${seat.seatNumber}`)
+            : undefined;
 
         return (
             <React.Fragment key={seatKey}>
                 <button
                     className={`seat-btn ${seat.seatType} ${isSelected ? 'selected' : ''} ${isHighlighted ? 'highlighted' : ''} ${isConfirmedBooked ? 'booked' : ''} ${isPending ? 'pending' : ''} ${!seat.isActive ? 'disabled' : ''}`}
+                    aria-label={seatTitle}
+                    title={seatTitle}
                     style={{
                         '--seat-bg': typeColors.bg,
                         '--seat-border': typeColors.border,
@@ -323,7 +351,9 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                     ) : isConfirmedBooked ? (
                         <FiX style={{ color: '#ef4444', fontSize: '1rem' }} />
                     ) : isPending ? (
-                        <FiLoader style={{ color: '#fbbf24', fontSize: '0.85rem' }} />
+                        seat.isPaymentSubmitted
+                            ? <FiCheck aria-label="Receipt uploaded" style={{ color: '#fbbf24', fontSize: '0.85rem' }} />
+                            : <FiLoader aria-label="Awaiting payment" style={{ color: '#fbbf24', fontSize: '0.85rem' }} />
                     ) : (
                         <span className="seat-num">{seat.seatNumber}</span>
                     )}
@@ -437,12 +467,18 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                     <div className="legend-color" style={{ background: '#78650d', borderColor: '#fbbf24', border: '2px solid #fbbf24', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                         <FiLoader style={{ color: '#fbbf24', fontSize: '9px' }} />
                     </div>
-                    <span>Pending</span>
+                    <span>Awaiting payment</span>
+                </div>
+                <div className="legend-item">
+                    <div className="legend-color" style={{ background: '#78650d', borderColor: '#fbbf24', border: '2px solid #fbbf24', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        <FiCheck style={{ color: '#fbbf24', fontSize: '9px' }} />
+                    </div>
+                    <span>Receipt sent</span>
                 </div>
                 {highlightedSeats.length > 0 && (
                     <div className="legend-item">
                         <div className="legend-color highlighted" />
-                        <span>Your Seats</span>
+                        <span>{isRTL ? 'مقاعدك في هذا العرض' : 'Your seats in this event'}</span>
                     </div>
                 )}
                 {!readOnly && (
@@ -459,73 +495,75 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                         transform: `scale(${scale})`,
                         transformOrigin: scale < 1 ? 'top left' : 'top center'
                     }}>
-                        {/* Stage at top */}
-                        {(theaterData?.layout.stage?.position || 'top') === 'top' && (
-                            <motion.div
-                                className="stage stage-top"
-                                style={{ width: `${theaterData?.layout.stage?.width || 60}%` }}
-                                initial={{ opacity: 0, y: -20 }}
-                                animate={{ opacity: 1, y: 0 }}
-                            >
-                                <FiChevronsUp className="stage-icon" />
-                                <span>STAGE</span>
-                            </motion.div>
-                        )}
+                        <div className="theater-map-content">
+                            {/* Stage at top */}
+                            {(theaterData?.layout.stage?.position || 'top') === 'top' && (
+                                <motion.div
+                                    className="stage stage-top"
+                                    style={{ width: `${theaterData?.layout.stage?.width || 60}%` }}
+                                    initial={{ opacity: 0, y: -20 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                >
+                                    <FiChevronsUp className="stage-icon" />
+                                    <span>STAGE</span>
+                                </motion.div>
+                            )}
 
-                        {/* Render only the active section */}
-                        {activeSection === 'main' && renderSection('main')}
-                        {activeSection === 'balcony' && theaterData?.layout.hasBalcony && renderSection('balcony')}
+                            {/* Render only the active section */}
+                            {activeSection === 'main' && renderSection('main')}
+                            {activeSection === 'balcony' && theaterData?.layout.hasBalcony && renderSection('balcony')}
 
-                        {/* Stage at bottom */}
-                        {theaterData?.layout.stage?.position === 'bottom' && (
-                            <motion.div
-                                className="stage stage-bottom"
-                                style={{ width: `${theaterData?.layout.stage?.width || 60}%` }}
-                                initial={{ opacity: 0, y: 20 }}
-                                animate={{ opacity: 1, y: 0 }}
-                            >
-                                <span>STAGE</span>
-                                <FiChevronsDown className="stage-icon" />
-                            </motion.div>
-                        )}
+                            {/* Stage at bottom */}
+                            {theaterData?.layout.stage?.position === 'bottom' && (
+                                <motion.div
+                                    className="stage stage-bottom"
+                                    style={{ width: `${theaterData?.layout.stage?.width || 60}%` }}
+                                    initial={{ opacity: 0, y: 20 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                >
+                                    <span>STAGE</span>
+                                    <FiChevronsDown className="stage-icon" />
+                                </motion.div>
+                            )}
 
-                        {/* Labels Overlay */}
-                        <div className="labels-overlay">
-                            {theaterData?.layout.labels?.filter((label: any) => (label.section || 'main') === activeSection).map((label: any) => {
-                                const isEntry = label.text?.toUpperCase().includes('ENTRY');
-                                const isExit = label.text?.toUpperCase().includes('EXIT');
+                            {/* Labels Overlay */}
+                            <div className="labels-overlay">
+                                {theaterData?.layout.labels?.filter((label: any) => (label.section || 'main') === activeSection).map((label: any) => {
+                                    const isEntry = label.text?.toUpperCase().includes('ENTRY');
+                                    const isExit = label.text?.toUpperCase().includes('EXIT');
 
-                                const style: React.CSSProperties = {
-                                    width: label.width || 'auto',
-                                    height: label.height || 'auto'
-                                };
+                                    const style: React.CSSProperties = {
+                                        width: label.width || 'auto',
+                                        height: label.height || 'auto'
+                                    };
 
-                                if (label.isPixelBased) {
-                                    // Pixel-based: x is offset from center, y is from top
-                                    style.left = `calc(50% + ${label.position?.x || 0}px)`;
-                                    style.top = `${label.position?.y || 0}px`;
-                                } else {
-                                    // Legacy percentage-based positioning
-                                    style.left = `${label.position?.x || 0}%`;
-                                    style.top = `${label.position?.y || 0}%`;
-                                }
+                                    if (label.isPixelBased) {
+                                        // Pixel-based: x is offset from center, y is from top
+                                        style.left = `calc(50% + ${label.position?.x || 0}px)`;
+                                        style.top = `${label.position?.y || 0}px`;
+                                    } else {
+                                        // Legacy percentage-based positioning
+                                        style.left = `${label.position?.x || 0}%`;
+                                        style.top = `${label.position?.y || 0}%`;
+                                    }
 
-                                return (
-                                    <motion.div
-                                        key={label.id}
-                                        className={`theater-label ${isEntry ? 'label-entry' : ''} ${isExit ? 'label-exit' : ''}`}
-                                        style={{
-                                            ...style,
-                                            minWidth: label.width ? undefined : 'auto'
-                                        }}
-                                        initial={{ scale: 0 }}
-                                        animate={{ scale: 1 }}
-                                    >
-                                        {label.icon && <span className="label-icon">{label.icon}</span>}
-                                        <span className="label-text">{label.text}</span>
-                                    </motion.div>
-                                );
-                            })}
+                                    return (
+                                        <motion.div
+                                            key={label.id}
+                                            className={`theater-label ${isEntry ? 'label-entry' : ''} ${isExit ? 'label-exit' : ''}`}
+                                            style={{
+                                                ...style,
+                                                minWidth: label.width ? undefined : 'auto'
+                                            }}
+                                            initial={{ scale: 0 }}
+                                            animate={{ scale: 1 }}
+                                        >
+                                            {label.icon && <span className="label-icon">{label.icon}</span>}
+                                            <span className="label-text">{label.text}</span>
+                                        </motion.div>
+                                    );
+                                })}
+                            </div>
                         </div>
                     </div>
                 </div>

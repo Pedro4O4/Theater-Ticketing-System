@@ -99,11 +99,10 @@
     border-top: none;
 }
 
-.stage-bottom {
+.seat-selector .stage-bottom {
     border-top-left-radius: 30px;
     border-top-right-radius: 30px;
     border-bottom: none;
-    margin-top: 20px;
 }
 
 .stage-icon {
@@ -142,14 +141,27 @@
     align-items: center;
 }
 
-.theater-canvas {
+.seat-selector .theater-canvas {
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 20px;
+    --label-safe-top: 88px;
+    --label-safe-inline: 110px;
+    --label-safe-bottom: 32px;
+    padding: var(--label-safe-top) var(--label-safe-inline) var(--label-safe-bottom);
     transform-origin: top center;
     position: relative;
     min-width: max-content;
+}
+
+/* Keep the editor's canvas spacing so its saved label coordinates line up with seats. */
+.seat-selector .theater-map-content {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 30px;
+    width: max-content;
 }
 
 .section {
@@ -283,14 +295,16 @@
     opacity: 0.6;
 }
 
-.labels-overlay {
+.seat-selector .labels-overlay {
     position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
+    /* The editor canvas has 20px padding on every side; labels use that canvas as origin. */
+    top: -20px;
+    left: -20px;
+    width: calc(100% + 40px);
+    height: calc(100% + 40px);
     pointer-events: none;
     z-index: 1;
+    overflow: visible;
 }
 
 .theater-label {
@@ -359,7 +373,7 @@
     min-height: 32px;
 }
 
-.seat-btn:hover:not(.booked):not(.disabled) {
+.seat-btn:hover:not(.booked):not(.disabled):not(:disabled) {
     transform: translateY(-3px);
     box-shadow: 0 5px 15px rgba(0, 0, 0, 0.3);
 }
@@ -387,7 +401,7 @@
     box-shadow: 0 0 15px rgba(14, 165, 233, 0.4);
 }
 
-.seat-btn:not(.booked):not(.disabled):hover {
+.seat-btn:not(.booked):not(.disabled):not(:disabled):hover {
     transform: scale(1.15);
     box-shadow: 0 5px 20px rgba(0, 0, 0, 0.4);
     z-index: 10;
@@ -714,9 +728,9 @@
         overflow: hidden;
     }
 
-    .section,
-    .main-section,
-    .balcony-section {
+    .seat-selector .section,
+    .seat-selector .main-section,
+    .seat-selector .balcony-section {
         padding: 0 !important;
         max-width: 100% !important;
         margin: 0 !important;
@@ -743,22 +757,32 @@
         width: 100% !important;
         max-width: 100vw !important;
         margin: 0 !important;
-        overflow: hidden !important;
+        overflow-x: hidden !important;
+        overflow-y: visible !important;
         display: block !important;
         background: transparent !important;
     }
 
-    .theater-canvas {
-        padding: 0 !important;
+    .seat-selector .labels-overlay {
+        /* Mobile removes the section's 20px padding as well. */
+        top: -40px;
+        height: calc(100% + 80px);
+    }
+
+    .seat-selector .theater-canvas {
+        --label-safe-top: 104px;
+        --label-safe-inline: 68px;
+        --label-safe-bottom: 20px;
+        padding: var(--label-safe-top) var(--label-safe-inline) var(--label-safe-bottom) !important;
         background: transparent !important;
         border: none !important;
         box-shadow: none !important;
         margin: 0 !important;
     }
 
-    .stage {
-        padding: 5px 10px;
-        font-size: 0.8rem;
+    .seat-selector .stage {
+        padding: 20px 40px;
+        font-size: 1.1rem;
     }
 
     .h-corridor-space {
@@ -853,8 +877,9 @@
 /* Fix for Booking page redundant scrollbars */
 .theater-seat-area .theater-canvas-container,
 .theater-seat-container .theater-canvas-container {
-    overflow-x: auto !important;
-    overflow-y: hidden !important;
+    /* The page owns vertical scrolling; the scaled seat map must not create a second scroller. */
+    overflow: visible !important;
+    max-height: none !important;
     padding: 0 !important;
     margin: 0 !important;
     width: 100% !important;

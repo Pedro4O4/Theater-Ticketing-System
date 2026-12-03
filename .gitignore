@@ -45,6 +45,7 @@ node_modules/
 
 # Optional npm cache directory
 .npm
+.npm-cache/
 
 # Optional eslint cache
 .eslintcache
@@ -62,6 +63,7 @@ node_modules/
 # dotenv environment variables file
 .env
 .env.*
+!.env.production
 
 # Build output
 dist/

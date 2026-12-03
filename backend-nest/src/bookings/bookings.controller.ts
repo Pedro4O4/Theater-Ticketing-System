@@ -8,6 +8,7 @@ import {
     Param,
     UseGuards,
     Req,
+    Query,
     HttpCode,
     HttpStatus,
 } from '@nestjs/common';
@@ -55,8 +56,10 @@ export class BookingsController {
 
     @Get('my-bookings')
     @UseGuards(JwtAuthGuard)
-    async findAllForUser(@Req() req: any) {
-        const data = await this.bookingsService.findAllForUser(req.user._id);
+    async findAllForUser(@Req() req: any, @Query('unpaidOnly') unpaidOnly?: string) {
+        const data = unpaidOnly === 'true'
+            ? await this.bookingsService.findUnpaidBookings(req.user._id)
+            : await this.bookingsService.findAllForUser(req.user._id);
         return { success: true, count: data.length, data };
     }
 
@@ -71,15 +74,15 @@ export class BookingsController {
 
     @Get(':id')
     @UseGuards(JwtAuthGuard)
-    async findOne(@Param('id') id: string) {
-        const data = await this.bookingsService.findOne(id);
+    async findOne(@Param('id') id: string, @Req() req: any) {
+        const data = await this.bookingsService.findOne(id, req.user);
         return { success: true, data };
     }
 
     @Get(':id/receipt')
     @UseGuards(JwtAuthGuard)
-    async getReceipt(@Param('id') id: string) {
-        const data = await this.bookingsService.findReceipt(id);
+    async getReceipt(@Param('id') id: string, @Req() req: any) {
+        const data = await this.bookingsService.findReceipt(id, req.user);
         return { success: true, data };
     }
 
@@ -103,6 +106,13 @@ export class BookingsController {
         return { success: true, data };
     }
 
+    @Get('event/:eventId/my-seats')
+    @UseGuards(JwtAuthGuard)
+    async getMyConfirmedEventSeats(@Param('eventId') eventId: string, @Req() req: any) {
+        const data = await this.bookingsService.findMyConfirmedEventSeats(eventId, req.user._id);
+        return { success: true, data };
+    }
+
     // User: upload receipt for a pending booking
     @Post(':id/receipt')
     @UseGuards(JwtAuthGuard)
@@ -121,8 +131,8 @@ export class BookingsController {
     // Organizer: get all bookings for their event
     @Get('event/:eventId/bookings')
     @UseGuards(JwtAuthGuard)
-    async getEventBookings(@Param('eventId') eventId: string) {
-        const data = await this.bookingsService.findAllForEvent(eventId);
+    async getEventBookings(@Param('eventId') eventId: string, @Req() req: any) {
+        const data = await this.bookingsService.findAllForEvent(eventId, req.user);
         return { success: true, count: data.length, data };
     }
 
@@ -176,8 +186,8 @@ export class BookingsController {
     // Organizer: get cancellation requests for their event
     @Get('event/:eventId/cancellation-requests')
     @UseGuards(JwtAuthGuard)
-    async getCancellationRequests(@Param('eventId') eventId: string) {
-        const data = await this.bookingsService.getCancellationRequests(eventId);
+    async getCancellationRequests(@Param('eventId') eventId: string, @Req() req: any) {
+        const data = await this.bookingsService.getCancellationRequests(eventId, req.user);
         return { success: true, count: data.length, data };
     }
 

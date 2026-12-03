@@ -12,11 +12,13 @@ import { getImageUrl } from '@/utils/imageHelper';
 import SeatSelector from '@/components/Booking component/SeatSelector';
 import { ProtectedRoute } from '@/auth/ProtectedRoute';
 import { Event } from '@/types/event';
-import { Seat } from '@/types/booking';
+import { Seat, SelectedSeat } from '@/types/booking';
 import CancelSeatsModal from '@/components/Booking component/CancelSeatsModal';
 import { toast } from 'react-toastify';
 import { API_BASE_URL } from '../../../../config';
 import { useLanguage } from '@/contexts/LanguageContext';
+import { getSafeExternalUrl } from '@/utils/url';
+import { findActiveUnpaidBookings, getUnpaidBookingEventId } from '@/utils/unpaidBooking';
 import '@/components/Booking component/BookingTicketForm.css';
 
 interface AttendeeInfo {
@@ -40,8 +42,8 @@ const BookTicketPage = () => {
     // Seat selection state
     const [selectedSeats, setSelectedSeats] = useState<Seat[]>([]);
     const [seatTotalPrice, setSeatTotalPrice] = useState(0);
-    const [existingSeats, setExistingSeats] = useState<{ row: string; seatNumber: number; section: string }[]>([]);
     const [initialSeatsData, setInitialSeatsData] = useState<any>(null);
+    const [myConfirmedSeats, setMyConfirmedSeats] = useState<SelectedSeat[]>([]);
 
     // Attendee form state
     const [showAttendeeForm, setShowAttendeeForm] = useState(false);
@@ -66,6 +68,19 @@ const BookTicketPage = () => {
     const [holdCountdown, setHoldCountdown] = useState<number>(0);
     const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
     const holdIdRef = useRef<string | null>(null); // for cleanup in useEffect
+    const requiresOrganizerApproval = event?.requiresOrganizerApproval !== false;
+    const safeOrganizerInstapayLink = getSafeExternalUrl(organizerInstapayLink);
+    const formatHoldCountdown = (totalSeconds: number) => {
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+
+        if (hours > 0) {
+            return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+        }
+
+        return `${minutes}:${String(seconds).padStart(2, '0')}`;
+    };
 
     // Compress image to reduce payload size (same as UploadReceiptPage)
     const compressImage = (file: File, maxDimension = 1200, quality = 0.7): Promise<string> => {
@@ -103,13 +118,23 @@ const BookTicketPage = () => {
         if (!eventId) return;
         const fetchAllData = async () => {
             setIsEventLoading(true);
+            setMyConfirmedSeats([]);
             try {
                 // Fetch event details
                 const eventPromise = api.get<any>(`/event/${eventId}`);
 
-                // Fetch user bookings (optional)
                 const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-                const bookingsPromise = token ? api.get('/user/bookings').catch(e => null) : Promise.resolve(null);
+
+                if (token) {
+                    const pendingResponse = await api.get('/booking/my-bookings?unpaidOnly=true');
+                    const unpaidBooking = findActiveUnpaidBookings(pendingResponse.data?.data)
+                        .find(booking => getUnpaidBookingEventId(booking) === eventId);
+                    if (unpaidBooking) {
+                        toast.info(t('events.paymentRedirect'));
+                        router.replace(`/bookings?payment=${unpaidBooking._id}`);
+                        return;
+                    }
+                }
 
                 // Fetch theater seats eagerly
                 const seatsPromise = api.get<any>(`/booking/event/${eventId}/seats`).catch(e => null);
@@ -117,9 +142,13 @@ const BookTicketPage = () => {
                 // Fetch active hold if logged in
                 const holdPromise = token ? api.get(`/booking/active-hold/${eventId}`).catch(e => null) : Promise.resolve(null);
 
+                const mySeatsPromise = token
+                    ? api.get<{ success: boolean; data: { currentSeats: SelectedSeat[] } }>(`/booking/event/${eventId}/my-seats`).catch(() => null)
+                    : Promise.resolve(null);
+
                 // Wait for all
-                const [eventResponse, bookingsResponse, seatsResponse, holdResponse] = await Promise.all([
-                    eventPromise, bookingsPromise, seatsPromise, holdPromise
+                const [eventResponse, seatsResponse, holdResponse, mySeatsResponse] = await Promise.all([
+                    eventPromise, seatsPromise, holdPromise, mySeatsPromise
                 ]);
 
                 // Process event
@@ -131,30 +160,13 @@ const BookTicketPage = () => {
                     setOrganizerInstapayLink(eventData.organizerId.instapayLink || '');
                 }
 
-                // Process bookings (if logged in and successful)
-                if (bookingsResponse && bookingsResponse.data) {
-                    let bookingsData: any[] = [];
-                    if (bookingsResponse.data.success !== undefined) {
-                        bookingsData = bookingsResponse.data.data;
-                    } else if (Array.isArray(bookingsResponse.data)) {
-                        bookingsData = bookingsResponse.data;
-                    }
-
-                    const bookedSeats: { row: string; seatNumber: number; section: string }[] = [];
-                    bookingsData.forEach(booking => {
-                        const bEventId = typeof booking.eventId === 'object' ? booking.eventId._id : booking.eventId;
-                        if (bEventId === eventId && booking.status !== 'canceled' && booking.status !== 'rejected') {
-                            if (booking.selectedSeats && Array.isArray(booking.selectedSeats)) {
-                                bookedSeats.push(...booking.selectedSeats);
-                            }
-                        }
-                    });
-                    setExistingSeats(bookedSeats);
-                }
-
                 // Process eager seats data
                 if (seatsResponse?.data?.success) {
                     setInitialSeatsData(seatsResponse.data.data);
+                }
+                if (mySeatsResponse?.data?.success) {
+                    const ownedSeats = mySeatsResponse.data.data?.currentSeats;
+                    setMyConfirmedSeats(Array.isArray(ownedSeats) ? ownedSeats : []);
                 }
 
                 // Check for active hold to recover session
@@ -314,10 +326,15 @@ const BookTicketPage = () => {
 
     const handleCancelSeatsConfirm = async (seatKeys: string[], cancelAll: boolean) => {
         setIsLoading(true);
+        let releasedExistingHold = false;
         try {
             // 1. Release the current hold
             if (holdId) {
                 await api.delete(`/booking/hold-seats/${holdId}`);
+                releasedExistingHold = true;
+                setHoldId(null);
+                holdIdRef.current = null;
+                setHoldExpiresAt(null);
             }
 
             if (cancelAll) {
@@ -376,6 +393,17 @@ const BookTicketPage = () => {
             }
         } catch (err: any) {
             console.error("Cancellation error:", err);
+            // If the old hold was released but creating the reduced hold failed,
+            // discard the stale client selection and fetch availability again.
+            if (releasedExistingHold) {
+                setHoldId(null);
+                holdIdRef.current = null;
+                setHoldExpiresAt(null);
+                setShowAttendeeForm(false);
+                setSelectedSeats([]);
+                setAttendeeInfo([]);
+                setSeatTotalPrice(0);
+            }
             toast.error(err.response?.data?.message || "Failed to cancel seats. Please try again.");
         } finally {
             setIsLoading(false);
@@ -417,6 +445,11 @@ const BookTicketPage = () => {
             toast.error("Please select at least one seat");
             return;
         }
+        if (event.hasTheaterSeating && !holdId) {
+            toast.error('Your seat hold has expired. Please select your seats again.');
+            setShowAttendeeForm(false);
+            return;
+        }
 
         // Validate attendee info for theater events
         if (event.hasTheaterSeating) {
@@ -454,9 +487,6 @@ const BookTicketPage = () => {
                     return;
                 }
 
-                attendeeInfo[i].attendeeFirstName = fName;
-                attendeeInfo[i].attendeeLastName = lName;
-                attendeeInfo[i].attendeePhone = phoneField;
             }
         }
 
@@ -466,7 +496,6 @@ const BookTicketPage = () => {
         try {
             const payload: any = {
                 eventId: event._id,
-                status: 'confirmed',
                 holdId: holdId || undefined,
             };
 
@@ -476,9 +505,9 @@ const BookTicketPage = () => {
                     seatNumber: seat.seatNumber,
                     section: seat.section,
                     seatLabel: seat.seatLabel,
-                    attendeeFirstName: attendeeInfo[index]?.attendeeFirstName || '',
-                    attendeeLastName: attendeeInfo[index]?.attendeeLastName || '',
-                    attendeePhone: attendeeInfo[index]?.attendeePhone || '',
+                    attendeeFirstName: attendeeInfo[index]?.attendeeFirstName?.trim() || '',
+                    attendeeLastName: attendeeInfo[index]?.attendeeLastName?.trim() || '',
+                    attendeePhone: attendeeInfo[index]?.attendeePhone?.trim() || '',
                 }));
             } else {
                 payload.numberOfTickets = numberOfTickets;
@@ -488,10 +517,17 @@ const BookTicketPage = () => {
 
 
             if (response.data.success) {
-                setBookingId(response.data.data?._id || '');
+                const savedBooking = response.data.data;
+                const savedBookingId = savedBooking?._id || '';
+                setBookingId(savedBookingId);
                 setHoldId(null);
                 holdIdRef.current = null;
                 setHoldExpiresAt(null);
+                if (savedBooking?.status === 'confirmed' && savedBookingId) {
+                    toast.success('Tickets are ready.');
+                    router.push(`/bookings/${savedBookingId}/tickets`);
+                    return;
+                }
                 setSuccess(true);
             }
         } catch (err: any) {
@@ -626,18 +662,18 @@ const BookTicketPage = () => {
                                     <FiCopy size={14} /> {hasCopied ? t('gen.copied') : t('gen.copy')}
                                 </button>
                             </div>
-                        ) : !organizerInstapayQR && !organizerInstapayLink ? (
+                        ) : !organizerInstapayQR && !safeOrganizerInstapayLink ? (
                             <p className="instapay-fallback">{t('payment.fallback')}</p>
                         ) : null}
 
-                        {organizerInstapayLink && (
+                        {safeOrganizerInstapayLink && (
                             <div style={{
                                 marginTop: '16px',
                                 display: 'flex',
                                 justifyContent: 'center'
                             }}>
                                 <a
-                                    href={organizerInstapayLink}
+                                    href={safeOrganizerInstapayLink}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     style={{
@@ -840,7 +876,7 @@ const BookTicketPage = () => {
                                     animate={{ opacity: 1, x: 0 }}
                                     exit={{ opacity: 0, x: -20 }}
                                 >
-                                    <SeatSelector eventId={event._id} onSeatsSelected={handleSeatsSelected} maxSeats={10} highlightedSeats={existingSeats} initialSeatsData={initialSeatsData} />
+                                    <SeatSelector eventId={event._id} onSeatsSelected={handleSeatsSelected} maxSeats={10} initialSeatsData={initialSeatsData} highlightedSeats={myConfirmedSeats} isRTL={isRTL} />
                                 </motion.div>
                             ) : (
                                 <motion.div
@@ -907,7 +943,7 @@ const BookTicketPage = () => {
                                                         animation: holdCountdown <= 30 ? 'pulse 1s infinite' : undefined,
                                                     }}>
                                                         <FiClock size={16} />
-                                                        {Math.floor(holdCountdown / 60)}:{String(holdCountdown % 60).padStart(2, '0')}
+                                                        {formatHoldCountdown(holdCountdown)}
                                                     </div>
                                                 </div>
                                             )}
@@ -967,19 +1003,33 @@ const BookTicketPage = () => {
                                             ))}
                                         </div>
 
-                                        {/* InstaPay payment info - shown in attendee form */}
-                                        <div style={{
-                                            marginTop: '24px', padding: '20px', borderRadius: '16px',
-                                            background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.1), rgba(109, 40, 217, 0.08))',
-                                            border: '1px solid rgba(139, 92, 246, 0.25)'
-                                        }}>
-                                            <h4 style={{ margin: '0 0 10px', fontSize: '1.15rem', display: 'flex', alignItems: 'center', gap: '10px', color: '#a78bfa', flexDirection: isRTL ? 'row-reverse' : 'row' }}>
-                                                <FiCreditCard size={22} /> {t('payment.instapay')}
-                                            </h4>
-                                            <p style={{ fontSize: '0.95rem', color: '#d1d5db', margin: 0, lineHeight: 1.5, textAlign: isRTL ? 'right' : 'left' }}>
-                                                {t('payment.instapay.desc').replace('{total}', seatTotalPrice.toFixed(2))}
-                                            </p>
-                                        </div>
+                                        {requiresOrganizerApproval ? (
+                                            <div style={{
+                                                marginTop: '24px', padding: '20px', borderRadius: '16px',
+                                                background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.1), rgba(109, 40, 217, 0.08))',
+                                                border: '1px solid rgba(139, 92, 246, 0.25)'
+                                            }}>
+                                                <h4 style={{ margin: '0 0 10px', fontSize: '1.15rem', display: 'flex', alignItems: 'center', gap: '10px', color: '#a78bfa', flexDirection: isRTL ? 'row-reverse' : 'row' }}>
+                                                    <FiCreditCard size={22} /> {t('payment.instapay')}
+                                                </h4>
+                                                <p style={{ fontSize: '0.95rem', color: '#d1d5db', margin: 0, lineHeight: 1.5, textAlign: isRTL ? 'right' : 'left' }}>
+                                                    {t('payment.instapay.desc').replace('{total}', seatTotalPrice.toFixed(2))}
+                                                </p>
+                                            </div>
+                                        ) : (
+                                            <div style={{
+                                                marginTop: '24px', padding: '20px', borderRadius: '16px',
+                                                background: 'rgba(16, 185, 129, 0.1)',
+                                                border: '1px solid rgba(16, 185, 129, 0.28)'
+                                            }}>
+                                                <h4 style={{ margin: '0 0 10px', fontSize: '1.15rem', display: 'flex', alignItems: 'center', gap: '10px', color: '#34d399', flexDirection: isRTL ? 'row-reverse' : 'row' }}>
+                                                    <FiCheckCircle size={22} /> Instant QR tickets
+                                                </h4>
+                                                <p style={{ fontSize: '0.95rem', color: '#d1d5db', margin: 0, lineHeight: 1.5, textAlign: isRTL ? 'right' : 'left' }}>
+                                                    Your tickets will be issued immediately after confirming attendee information.
+                                                </p>
+                                            </div>
+                                        )}
                                     </div>
                                 </motion.div>
                             )}
@@ -1039,8 +1089,10 @@ const BookTicketPage = () => {
                                 >
                                     {isLoading ? (
                                         <><span className="btn-spinner"></span>{t('gen.processing')}</>
-                                    ) : (
+                                    ) : requiresOrganizerApproval ? (
                                         <><FiCreditCard /> {t('gen.confirm')} — {seatTotalPrice.toFixed(2)} EGP</>
+                                    ) : (
+                                        <><FiCheckCircle /> Get QR Tickets</>
                                     )}
                                 </motion.button>
                             )}

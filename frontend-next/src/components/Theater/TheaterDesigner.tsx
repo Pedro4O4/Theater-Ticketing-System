@@ -22,6 +22,7 @@ interface FloorConfig {
     rows: number;
     seatsPerRow: number;
     aislePositions: number[];
+    rowLabels?: string[];
 }
 
 interface TheaterLayout {
@@ -233,7 +234,9 @@ const TheaterDesigner = ({
             }));
             // We don't saveToHistory here to avoid immediate undo stack pollution on load
         }
-    }, [labels.length, zoomLevel]); // Only trigger when labels are added/loaded or zoom changes (for initial rect)
+    // Pixel-based labels do not need reconversion while they are being dragged.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [labels.length, zoomLevel]);
 
     const saveToHistory = useCallback(() => {
         setHistory(prev => [...prev.slice(-49), createSnapshot()]); // Keep last 50 actions
@@ -421,16 +424,20 @@ const TheaterDesigner = ({
     // If Stage is TOP: Rows are rendered A, B, C... (A is at index 0, at top)
     // If Stage is BOTTOM: Rows are rendered P, O, N... (A is at the bottom, closest to stage)
     const mainRowLabels = useMemo(() => {
-        const labels = generateRowLabels(layout.mainFloor.rows);
+        const labels = layout.mainFloor.rowLabels?.length
+            ? layout.mainFloor.rowLabels.map(String)
+            : generateRowLabels(layout.mainFloor.rows);
         const isStageAtBottom = layout.stage.position?.toLowerCase() === 'bottom';
         return isStageAtBottom ? [...labels].reverse() : labels;
-    }, [layout.mainFloor.rows, layout.stage.position, generateRowLabels]);
+    }, [layout.mainFloor.rows, layout.mainFloor.rowLabels, layout.stage.position, generateRowLabels]);
 
     const balconyRowLabels = useMemo(() => {
-        const labels = generateRowLabels(layout.balcony.rows, 'BALC-');
+        const labels = layout.balcony.rowLabels?.length
+            ? layout.balcony.rowLabels.map(String)
+            : generateRowLabels(layout.balcony.rows, 'BALC-');
         const isStageAtBottom = layout.stage.position?.toLowerCase() === 'bottom';
         return isStageAtBottom ? [...labels].reverse() : labels;
-    }, [layout.balcony.rows, layout.stage.position, generateRowLabels]);
+    }, [layout.balcony.rows, layout.balcony.rowLabels, layout.stage.position, generateRowLabels]);
 
     // Handle seat click based on current tool
     const handleSeatClick = useCallback((row: string, seatNum: number, section: string, e: React.MouseEvent) => {
@@ -490,7 +497,7 @@ const TheaterDesigner = ({
                 }
                 break;
         }
-    }, [isPreviewMode, currentTool]);
+    }, [isPreviewMode, currentTool, disabledSeats, removedSeats, saveToHistory]);
 
     // Bulk remove selected seats
     const removeSelectedSeats = useCallback(() => {
@@ -555,7 +562,7 @@ const TheaterDesigner = ({
             }
             return next;
         });
-    }, [currentTool]);
+    }, [currentTool, saveToHistory]);
 
     // Check if row has a horizontal corridor after it
     const hasHCorridorAfter = useCallback((section: string, rowIndex: number): boolean => {
@@ -637,8 +644,8 @@ const TheaterDesigner = ({
 
     // Calculate total active seats
     const totalSeats = useMemo(() => {
-        let mainSeats = layout.mainFloor.rows * layout.mainFloor.seatsPerRow;
-        let balconySeats = layout.hasBalcony
+        const mainSeats = layout.mainFloor.rows * layout.mainFloor.seatsPerRow;
+        const balconySeats = layout.hasBalcony
             ? layout.balcony.rows * layout.balcony.seatsPerRow
             : 0;
         const totalPossible = mainSeats + balconySeats;
