@@ -119,7 +119,7 @@ jobs:
           path: backend-nest
 
       - name: Deploy to Azure Web App
-        uses: azure/webapps-deploy@657f0700ea5214d56a0400d8ac5e8023c963d25d # v3.0.6
+        uses: azure/webapps-deploy@02a81bead70021f5284939794bcec79c271ab383 # v3.0.8
         with:
           app-name: 'backend-nest'
           slot-name: 'Production'
