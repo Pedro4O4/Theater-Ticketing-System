@@ -112,6 +112,22 @@ were not run locally.
 
 ### Owner rollout checklist
 
+Existing deployments may still use `CLIENT_ORIGIN` and `CLIENT_ORIGINS`.
+When `CORS_ORIGINS` is absent, those values now supply the same validated,
+exact-origin allow-list. An explicit `CORS_ORIGINS` takes precedence. Legacy
+JWT durations such as `7d` are capped at `30m` rather than stopping startup;
+shorter positive durations in seconds or minutes retain their value.
+This compatibility does not relax signing-key validation: a short or numeric
+`JWT_SECRET` still needs the owner's credential rotation before the service
+can start. No credential rotation is performed by the application.
+
+The optional `diagnose_only` dispatch input on the backend workflow reads
+App Service startup log classifications using the existing deployment profile.
+It prints known error categories and setting names, never raw logs or values,
+and skips builds and deployment. SCM permissions or availability can still
+prevent diagnostics. A successful package upload alone does not establish
+that the application is healthy.
+
 - [ ] Rotate exposed credentials, invalidate exposed sessions and OTPs, and handle history remediation on the canonical repository and fork. Review retained artifacts outside Git.
 - [ ] Configure Azure App Service `NODE_ENV=production`, `CORS_ORIGINS`, a new `JWT_SECRET`, `JWT_EXPIRES_IN=30m`, `MONGODB_URI`, and the Gmail OAuth settings.
 - [ ] Update repository deployment secrets and the `API_UPSTREAM_URL` variable. Include staging and approved preview origins in `CORS_ORIGINS` where needed.
