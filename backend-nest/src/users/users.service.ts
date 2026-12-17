@@ -116,7 +116,7 @@ export class UsersService {
     }
 
     async updateProfile(id: string, updateDto: UpdateProfileDto): Promise<UserDocument> {
-        const { name, email, phone, profilePicture, instapayNumber, instapayLink, instapayQR } = updateDto;
+        const { name, email, phone, profilePicture, instapayNumber, instapayLink, instapayQR, currentPassword } = updateDto;
         assertOptionalImageData(profilePicture);
         assertOptionalImageData(instapayQR);
 
@@ -125,7 +125,15 @@ export class UsersService {
             throw new NotFoundException('User not found');
         }
 
-        if (email && email.toLowerCase() !== user.email) {
+        const emailChanged = !!email && email.toLowerCase() !== user.email?.toLowerCase();
+        if (emailChanged) {
+            // 400 rather than 401: the session itself is valid.
+            if (!currentPassword) {
+                throw new BadRequestException('Enter your current password to change your email address');
+            }
+            if (!(await bcrypt.compare(currentPassword, user.password))) {
+                throw new BadRequestException('Current password is incorrect');
+            }
             const existingUser = await this.userModel.findOne({ email: email.toLowerCase() }).exec();
             if (existingUser) {
                 throw new BadRequestException('Email already in use');

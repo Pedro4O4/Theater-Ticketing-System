@@ -37,7 +37,13 @@ describe('Ticketing integration audit', () => {
   const auth = (user: any) => `ticketing_session=${h.token(user)}`;
   const cleanup = () => (h.bookings as any).cleanupExpiredBookings();
   const freshEvent = () => h.model('Event').findById(f.eventId);
-  const confirm = (b: any) => h.bookings.updateBookingStatus(b._id.toString(), 'confirmed', f.owner);
+  // Approval requires a submitted receipt.
+  const confirm = async (b: any) => {
+    await h.model('Booking').updateOne({ _id: b._id }, { isReceiptUploaded: true });
+    return h.bookings.updateBookingStatus(b._id.toString(), 'confirmed', f.owner);
+  };
+  // Scanning opens 24 hours before the event date; the fixture event is a week away.
+  const openDoors = () => h.model('Event').updateOne({ _id: f.eventId }, { date: new Date(Date.now() + 3600000) });
 
   beforeAll(() => h.start(), 600000);
   afterAll(() => h.stop());
@@ -50,7 +56,7 @@ describe('Ticketing integration audit', () => {
       await h.http().post('/api/v1/auth/register').send({ email, password, name: 'Journey User', phone: '01000000000' }).expect(201);
       const pending = await h.model('PendingRegistration').findOne({ email });
       expect(pending.otp).toMatch(/^[a-f0-9]{32}:[a-f0-9]{64}$/);
-      await h.http().post('/api/v1/auth/verify-registration').send({ email, otp: h.mail.sendVerificationOTP.mock.lastCall![1] }).expect(200);
+      await h.http().post('/api/v1/auth/verify-registration').send({ email, otp: h.mail.sendVerificationOTP.mock.lastCall![1], password }).expect(200);
       const login = await h.http().post('/api/v1/auth/login').send({ email, password }).expect(200);
       expect(login.body.data).not.toHaveProperty('token');
       const bearer = (login.headers['set-cookie'] as unknown as string[])[0].split(';')[0];
@@ -70,6 +76,7 @@ describe('Ticketing integration audit', () => {
       expect(result.body.tickets).toHaveLength(2);
       expect(result.body.tickets[0].qrCodeImage).toMatch(/^data:image\/png;base64,/);
       await h.assertIntegrity(f.eventId);
+      await openDoors();
       const scanned = await h.http().post('/api/v1/tickets/scan').set('Cookie', auth(f.scanner)).send({ qrData: h.qrCode(result.body.tickets[0]), eventId: f.eventId, section: 'main' }).expect(201);
       expect(scanned.body.isFree).toBe(true);
       const other = result.body.tickets[1];
@@ -174,6 +181,7 @@ describe('Ticketing integration audit', () => {
 
     test('FLOW-11 sequential repeat scan admits once', async () => {
       const b = await confirm(await h.book(f));
+      await openDoors();
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
       expect((await h.tickets.scanTicket(h.qrCode(ticket), f.scanner._id.toString(), f.eventId, 'main')).isFree).toBe(true);
       expect((await h.tickets.scanTicket(h.qrCode(ticket), f.scanner._id.toString(), f.eventId, 'main')).isFree).toBe(false);
@@ -187,6 +195,7 @@ describe('Ticketing integration audit', () => {
 
     test('FLOW-12B entrance section is enforced without consuming the QR across scanner roles', async () => {
       const b = await confirm(await h.book(f, [seat(1, 'balcony')]));
+      await openDoors();
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
       const scan = (user: any, section: string) => h.http().post('/api/v1/tickets/scan')
         .set('Cookie', auth(user)).send({ qrData: h.qrCode(ticket), eventId: f.eventId, section });
@@ -586,6 +595,7 @@ describe('Ticketing integration audit', () => {
 
     test('STATE-12 cancel-all preserves an already scanned seat', async () => {
       const b = await confirm(await h.book(f, [seat(1), seat(2)]));
+      await openDoors();
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
       await h.tickets.scanTicket(h.qrCode(ticket), f.scanner._id.toString(), f.eventId, 'main');
       await h.bookings.requestCancellation(b._id.toString(), f.buyer._id.toString(), [], true, '');
@@ -685,6 +695,7 @@ describe('Ticketing integration audit', () => {
 
     test('RACE-03 parallel scanners admit one QR only once', async () => {
       const b = await confirm(await h.book(f));
+      await openDoors();
       const [ticket] = await h.tickets.getTicketsByBooking(b._id.toString());
       synchronizeReads(h.model('Ticket'), 'findOne', 2);
       const scans = await Promise.all([f.scanner, f.owner].map(user => h.http()

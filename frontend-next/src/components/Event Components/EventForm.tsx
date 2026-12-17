@@ -11,8 +11,48 @@ import { FiLayout } from 'react-icons/fi';
 import { Theater } from '@/types/theater';
 import { Event } from '@/types/event';
 import { toast } from 'react-toastify';
+import { createSeatKey } from '@/utils/seatKey';
+import ConfirmationDialog from '@/components/AdminComponent/ConfirmationDialog';
+import {
+    getChangedReapprovalFields, REAPPROVAL_FIELD_LABELS,
+    type ReapprovalField, type ReapprovalValues,
+} from './eventReapproval';
 
 const PRICED_SEAT_TYPES = ['standard', 'vip', 'premium', 'wheelchair'];
+
+interface SeatRef {
+    section: string;
+    row: string;
+    seatNumber: number;
+}
+
+// 'not-needed': a new event, or one that had no seat map when the form opened.
+type ReservationsStatus = 'not-needed' | 'loading' | 'loaded' | 'failed';
+
+const toSeatRefs = (value: SeatRef[]): SeatRef[] =>
+    value.map(s => ({
+        section: s.section || 'main',
+        row: s.row,
+        seatNumber: s.seatNumber,
+    }));
+
+interface ReservedSeatsResponse {
+    success?: boolean;
+    data?: { reserved?: SeatRef[]; taken?: SeatRef[] };
+}
+
+const seatRefKey = (seat: SeatRef) => createSeatKey(seat.section, seat.row, seat.seatNumber);
+
+const getErrorMessage = (err: unknown): string => {
+    const error = err as { message?: string; response?: { data?: { message?: string | string[] } } };
+    const message = error.response?.data?.message;
+    return (Array.isArray(message) ? message.join(', ') : message) || error.message || 'Unexpected error';
+};
+
+const getStoredTheaterId = (initialData: Partial<Event> | undefined): string => {
+    const theater = (initialData as { theater?: string | { _id?: string } } | undefined)?.theater;
+    return String((typeof theater === 'object' ? theater?._id : theater) || '');
+};
 
 interface EventFormProps {
     initialData?: Partial<Event>;
@@ -44,7 +84,7 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
         requiresOrganizerApproval: initialData?.requiresOrganizerApproval ?? true,
         paymentDeadlineMinutes: initialData?.paymentDeadlineMinutes || 30,
         seatHoldDeadlineMinutes: initialData?.seatHoldDeadlineMinutes || 3,
-        theaterId: (initialData as any)?.theater?._id || (initialData as any)?.theater || '',
+        theaterId: getStoredTheaterId(initialData),
         seatPricing: {} as Record<string, number>
     });
 
@@ -52,16 +92,41 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
     const [selectedTheaterLayout, setSelectedTheaterLayout] = useState<any>(null);
     const [showSeatConfigurator, setShowSeatConfigurator] = useState(false);
     const [eventSeatConfig, setEventSeatConfig] = useState<any[]>(initialData?.seatConfig || []);
-    const [preBookedSeats, setPreBookedSeats] = useState<any[]>(() => {
-        // Load organizer-reserved seats (those without a bookingId) from backend's bookedSeats
-        const booked = (initialData as any)?.bookedSeats;
-        if (Array.isArray(booked)) {
-            return booked
-                .filter((s: any) => !s.bookingId)
-                .map((s: any) => ({ section: s.section || 'main', row: s.row, seatNumber: s.seatNumber }));
-        }
-        return [];
-    });
+    const [preBookedSeats, setPreBookedSeats] = useState<SeatRef[]>([]);
+    const [takenSeats, setTakenSeats] = useState<SeatRef[]>([]);
+    const storedReservedSeats = useRef<SeatRef[]>([]);
+
+    const originalTheaterId = getStoredTheaterId(initialData);
+    const [reservationsStatus, setReservationsStatus] = useState<ReservationsStatus>(
+        isEdit && eventId && initialData?.hasTheaterSeating && originalTheaterId ? 'loading' : 'not-needed',
+    );
+    const theaterChanged = formData.theaterId !== originalTheaterId;
+    const [reapprovalFields, setReapprovalFields] = useState<ReapprovalField[] | null>(null);
+
+    useEffect(() => {
+        if (reservationsStatus !== 'loading' || !eventId) return;
+        let cancelled = false;
+        const loadReservations = async () => {
+            try {
+                const response = await api.get<ReservedSeatsResponse>(`/event/${eventId}/reserved-seats`);
+                if (cancelled) return;
+                const data = response.data?.data;
+                if (!response.data?.success || !Array.isArray(data?.reserved) || !Array.isArray(data?.taken)) {
+                    throw new Error('Unexpected reserved seats response');
+                }
+                storedReservedSeats.current = toSeatRefs(data.reserved!);
+                setPreBookedSeats(storedReservedSeats.current);
+                setTakenSeats(toSeatRefs(data.taken!));
+                setReservationsStatus('loaded');
+            } catch (err) {
+                if (cancelled) return;
+                console.error('Error fetching reserved seats:', err);
+                setReservationsStatus('failed');
+            }
+        };
+        loadReservations();
+        return () => { cancelled = true; };
+    }, [eventId, reservationsStatus]);
 
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -103,6 +168,20 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
     const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
         const { name, value, type } = e.target;
         const checked = (e.target as HTMLInputElement).checked;
+
+        if (name === 'theaterId' && isEdit && originalTheaterId && value !== originalTheaterId) {
+            if (reservationsStatus === 'loading') {
+                toast.error('Please wait until the current seats have loaded before changing the theater.');
+                return;
+            }
+            if (takenSeats.length > 0) {
+                const message = `This event has ${takenSeats.length} seat(s) held or booked by buyers, so its theater cannot be changed.`;
+                setError(message);
+                toast.error(message);
+                return;
+            }
+        }
+
         setFormData(prev => ({
             ...prev,
             [name]: type === 'checkbox'
@@ -126,8 +205,10 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
             if (resetSeatConfiguration) {
                 // Seat keys are scoped to a theater. Never carry a previous theater's
                 // custom configuration or reserved seats into a newly selected theater.
-                setEventSeatConfig([]);
-                setPreBookedSeats([]);
+                // Going back to the event's own theater restores what is stored for it.
+                const isOriginal = Boolean(isEdit) && theaterId === originalTheaterId;
+                setEventSeatConfig(isOriginal ? (initialData?.seatConfig || []) : []);
+                setPreBookedSeats(isOriginal ? storedReservedSeats.current : []);
             }
             const response = await api.get<any>(`/theater/${theaterId}`);
             if (response.data.success) {
@@ -239,6 +320,23 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
         });
     };
 
+    const getReapprovalChanges = (): ReapprovalField[] => {
+        const storedPricing: Record<string, number> = {};
+        initialData?.seatPricing?.forEach(sp => { storedPricing[sp.seatType] = sp.price; });
+        const stored: ReapprovalValues = {
+            title: initialData?.title || '',
+            description: initialData?.description || '',
+            date: initialData?.date ? new Date(initialData.date).toISOString().split('T')[0] : '',
+            startTime: initialData?.startTime || '',
+            location: initialData?.location || '',
+            ticketPrice: initialData?.ticketPrice || 0,
+            hasTheaterSeating: initialData?.hasTheaterSeating || false,
+            theaterId: originalTheaterId,
+            seatPricing: storedPricing,
+        };
+        return getChangedReapprovalFields(stored, formData);
+    };
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (formData.hasTheaterSeating && (!formData.theaterId || !selectedTheaterLayout)) {
@@ -247,8 +345,39 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
             toast.error(message);
             return;
         }
+        if (isEdit && formData.hasTheaterSeating && reservationsStatus === 'loading') {
+            toast.error('The current seats are still loading. Try again in a moment.');
+            return;
+        }
+        if (isEdit && user?.role !== 'System Admin' && String(initialData?.status || '').toLowerCase() === 'approved') {
+            const changes = getReapprovalChanges();
+            if (changes.length > 0) {
+                setReapprovalFields(changes);
+                return;
+            }
+        }
+        await submitEvent();
+    };
+
+    const refreshTakenSeats = async () => {
+        try {
+            const response = await api.get<ReservedSeatsResponse>(`/event/${eventId}/reserved-seats`);
+            const data = response.data?.data;
+            if (!response.data?.success || !Array.isArray(data?.taken)) return;
+            const taken = toSeatRefs(data.taken);
+            const takenKeys = new Set(taken.map(seatRefKey));
+            setTakenSeats(taken);
+            setPreBookedSeats(prev => prev.filter(seat => !takenKeys.has(seatRefKey(seat))));
+        } catch (err) {
+            console.error('Error refreshing reserved seats:', err);
+        }
+    };
+
+    const submitEvent = async () => {
+        setReapprovalFields(null);
         try {
             setLoading(true);
+            setError(null);
 
             // Convert image file to base64 with compression if needed
             let imageData = formData.image;
@@ -287,9 +416,23 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
                 if (eventSeatConfig && eventSeatConfig.length > 0) {
                     requestData.seatConfig = eventSeatConfig;
                 }
-                if (preBookedSeats && preBookedSeats.length > 0) {
+                // On edit the list replaces the stored reservations, including with [].
+                // It is left out when the stored ones could not be loaded.
+                const sendReservations = isEdit
+                    ? reservationsStatus === 'loaded' || theaterChanged || preBookedSeats.length > 0
+                    : preBookedSeats.length > 0;
+                if (sendReservations) {
                     requestData.preBookedSeats = preBookedSeats;
                 }
+            }
+
+            if (isEdit) {
+                // Only send these when they were actually edited, so saving unrelated
+                // settings never looks like a change that needs re-approval.
+                const changed = new Set<string>(getReapprovalChanges());
+                Object.keys(REAPPROVAL_FIELD_LABELS).forEach(field => {
+                    if (!changed.has(field)) delete requestData[field];
+                });
             }
             
             let response;
@@ -303,9 +446,14 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
                 toast.success(isEdit ? 'Event updated!' : 'Event created!');
                 router.push('/my-events');
             }
-        } catch (err: any) {
-            setError('Failed to save event. ' + (err.response?.data?.message || err.message));
-            toast.error(err.response?.data?.message || err.message);
+        } catch (err) {
+            const message = getErrorMessage(err);
+            setError('Failed to save event. ' + message);
+            toast.error(message);
+            const status = (err as { response?: { status?: number } }).response?.status;
+            if (isEdit && eventId && status === 409 && reservationsStatus === 'loaded') {
+                await refreshTakenSeats();
+            }
         } finally {
             setLoading(false);
         }
@@ -318,6 +466,8 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
                 initialSeatConfig={eventSeatConfig}
                 initialPricing={formData.seatPricing}
                 initialPreBookedSeats={preBookedSeats}
+                takenSeats={theaterChanged ? undefined : takenSeats}
+                canReserve={reservationsStatus !== 'failed' || theaterChanged}
                 onSave={handleSeatConfigSave}
                 onCancel={() => setShowSeatConfigurator(false)}
             />
@@ -464,10 +614,15 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
                                         <label style={{ marginBottom: 0 }}>Seat Tier Pricing*</label>
                                         <p className="help-text" style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>Set prices for each category.</p>
                                     </div>
-                                    <button type="button" className="edit-seats-btn" onClick={() => setShowSeatConfigurator(true)}>
-                                        <FiLayout /> Configure Layout
+                                    <button type="button" className="edit-seats-btn" onClick={() => setShowSeatConfigurator(true)} disabled={reservationsStatus === 'loading'}>
+                                        <FiLayout /> {reservationsStatus === 'loading' ? 'Loading seats...' : 'Configure Layout'}
                                     </button>
                                 </div>
+                                {reservationsStatus === 'failed' && !theaterChanged && (
+                                    <p className="help-text" role="alert" style={{ color: '#f87171' }}>
+                                        Your reserved seats could not be loaded. You can still save other changes; reserved seats will stay as they are.
+                                    </p>
+                                )}
                                 <div className="pricing-grid">
                                     {Object.keys(formData.seatPricing).map(type => (
                                         <div key={type} className={`pricing-item type-${type}`}>
@@ -539,6 +694,19 @@ const EventForm: React.FC<EventFormProps> = ({ initialData, isEdit, eventId }) =
                     </button>
                 </div>
             </form>
+
+            <ConfirmationDialog
+                isOpen={reapprovalFields !== null}
+                variant="warning"
+                title="Send this event for re-approval?"
+                message={`This event is already approved. You changed its ${(reapprovalFields || []).map(field => REAPPROVAL_FIELD_LABELS[field]).join(', ')}.`}
+                note="After saving, the event is hidden from buyers until an admin approves it again."
+                confirmText="Save and send for approval"
+                cancelText="Keep editing"
+                isLoading={loading}
+                onConfirm={submitEvent}
+                onCancel={() => setReapprovalFields(null)}
+            />
 
             <AnimatePresence>
                 {showFullImage && (

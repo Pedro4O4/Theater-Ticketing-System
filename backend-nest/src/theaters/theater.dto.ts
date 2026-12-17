@@ -1,12 +1,14 @@
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, Max, MaxLength, Min, ValidateNested,
+  ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested,
 } from 'class-validator';
 
 class FloorDto {
   @IsOptional() @IsInt() @Min(0) @Max(100) rows?: number;
   @IsOptional() @IsInt() @Min(0) @Max(100) seatsPerRow?: number;
-  @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) rowLabels?: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true })
+  @Matches(/^[^<>]*$/, { each: true, message: 'Row names cannot contain < or >' })
+  rowLabels?: string[];
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsInt({ each: true }) aislePositions?: number[];
 }
 
@@ -24,7 +26,7 @@ class LayoutDto {
 }
 
 class TheaterSeatDto {
-  @IsString() @MaxLength(80) row: string;
+  @IsString() @MaxLength(80) @Matches(/^[^<>]*$/, { message: 'Row names cannot contain < or >' }) row: string;
   @IsInt() @Min(1) @Max(100) seatNumber: number;
   @IsOptional() @IsIn(['main', 'balcony']) section?: string;
   @IsOptional() @IsIn(['standard', 'vip', 'premium', 'wheelchair', 'disabled']) seatType?: string;

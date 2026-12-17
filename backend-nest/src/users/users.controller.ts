@@ -45,7 +45,8 @@ export class UsersController {
 
     // Organizer: Get my events
     @Get('events')
-    @UseGuards(JwtAuthGuard)
+    @UseGuards(JwtAuthGuard, RolesGuard)
+    @Roles(UserRole.ORGANIZER, UserRole.ADMIN)
     async getMyEvents(@Req() req: any) {
         const data = await this.eventsService.findByOrganizer(req.user._id);
         return { success: true, data };
@@ -53,7 +54,8 @@ export class UsersController {
 
     // Organizer: Get events analytics
     @Get('events/analytics')
-    @UseGuards(JwtAuthGuard)
+    @UseGuards(JwtAuthGuard, RolesGuard)
+    @Roles(UserRole.ORGANIZER, UserRole.ADMIN)
     async getMyEventsAnalytics(@Req() req: any) {
         const data = await this.eventsService.getOrganizerAnalytics(req.user._id);
         return data;

@@ -140,6 +140,11 @@ describe('multi-user seat lifecycle load test', () => {
     await cleanup();
     await check('4 pending expirations', 50);
 
+    // A booking can only be approved once its payment receipt is uploaded.
+    await h
+      .model('Booking')
+      .updateMany({ status: 'pending' }, { isReceiptUploaded: true });
+
     const confirmed = await Promise.all(
       pending
         .slice(8)

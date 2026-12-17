@@ -6,6 +6,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { toast } from "react-toastify";
 import { FiEye, FiEyeOff } from 'react-icons/fi';
 import api from "@/services/api";
+import { handleOtpPaste } from "@/utils/otpPaste";
 import './AuthPage.css';
 
 interface AuthPageProps {
@@ -89,7 +90,7 @@ export default function AuthPage({ initialSide = 'login' }: AuthPageProps) {
         setLoginVerifyLoading(true);
         const otpString = loginOtp.join('');
         try {
-            await api.post("/auth/verify-registration", { email: loginData.email, otp: otpString });
+            await api.post("/auth/verify-registration", { email: loginData.email, otp: otpString, password: loginData.password });
             toast.success("Account verified successfully!");
             setShowLoginOtp(false);
             const result = await login(loginData);
@@ -141,7 +142,7 @@ export default function AuthPage({ initialSide = 'login' }: AuthPageProps) {
         setRegisterVerifyLoading(true);
         const otpString = registerOtp.join('');
         try {
-            await api.post("/auth/verify-registration", { email: registerData.email, otp: otpString });
+            await api.post("/auth/verify-registration", { email: registerData.email, otp: otpString, password: registerData.password });
             toast.success("Registration successful! Redirecting to login...");
             setShowRegisterOtp(false);
             setIsRegisterSide(false);
@@ -196,7 +197,7 @@ export default function AuthPage({ initialSide = 'login' }: AuthPageProps) {
                             <form onSubmit={handleLoginVerifyOtp} className="otp-form-inline">
                                 <div className="otp-inputs">
                                     {loginOtp.map((digit, index) => (
-                                        <input key={index} id={`login-otp-${index}`} type="text" className="otp-input" maxLength={1} value={digit} onChange={(e) => handleLoginOtpChange(e, index)} autoFocus={index === 0} />
+                                        <input key={index} id={`login-otp-${index}`} type="text" className="otp-input" maxLength={1} value={digit} onChange={(e) => handleLoginOtpChange(e, index)} onPaste={(e) => handleOtpPaste(e, setLoginOtp)} autoFocus={index === 0} />
                                     ))}
                                 </div>
                                 <button type="submit" className="btn-primary" disabled={loginVerifyLoading || loginOtp.some(digit => !digit)}>
@@ -242,7 +243,7 @@ export default function AuthPage({ initialSide = 'login' }: AuthPageProps) {
                             <form onSubmit={handleRegisterVerifyOtp} className="otp-form-inline">
                                 <div className="otp-inputs">
                                     {registerOtp.map((digit, index) => (
-                                        <input key={index} id={`register-otp-${index}`} type="text" className="otp-input" maxLength={1} value={digit} onChange={(e) => handleRegisterOtpChange(e, index)} autoFocus={index === 0} />
+                                        <input key={index} id={`register-otp-${index}`} type="text" className="otp-input" maxLength={1} value={digit} onChange={(e) => handleRegisterOtpChange(e, index)} onPaste={(e) => handleOtpPaste(e, setRegisterOtp)} autoFocus={index === 0} />
                                     ))}
                                 </div>
                                 <button type="submit" className="btn-primary" disabled={registerVerifyLoading || registerOtp.some(digit => !digit)}>

@@ -6,12 +6,24 @@ import api from '@/services/api';
 import { ProtectedRoute } from '@/auth/ProtectedRoute';
 import { toast } from 'react-toastify';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FiUser, FiMail, FiCamera, FiCheck, FiX, FiArrowLeft, FiDollarSign, FiPhone, FiImage, FiLink } from 'react-icons/fi';
+import { FiUser, FiMail, FiCamera, FiCheck, FiX, FiArrowLeft, FiDollarSign, FiPhone, FiImage, FiLink, FiLock } from 'react-icons/fi';
+import { useLanguage } from '@/contexts/LanguageContext';
+import {
+    compressImageFile,
+    ImageTooLargeError,
+    PROFILE_PHOTO_COMPRESSION,
+    QR_COMPRESSION,
+    type CompressionOptions,
+} from '@/utils/imageCompression';
 import '@/components/UserComponent/UpdateProfilePage.css';
 
 const UpdateProfilePageContent = () => {
     const { user, updateUser } = useAuth();
     const router = useRouter();
+    const { t } = useLanguage();
+    const [savedEmail, setSavedEmail] = useState('');
+    const [currentPassword, setCurrentPassword] = useState('');
+    const [imagesProcessing, setImagesProcessing] = useState(0);
 
     const [formData, setFormData] = useState({
         name: '',
@@ -36,6 +48,7 @@ const UpdateProfilePageContent = () => {
             try {
                 const res = await api.get('/user/profile');
                 const freshUser = res.data.success ? res.data.data : res.data;
+                setSavedEmail(freshUser.email || '');
                 setFormData({
                     name: freshUser.name || '',
                     email: freshUser.email || '',
@@ -54,6 +67,7 @@ const UpdateProfilePageContent = () => {
             } catch {
                 // Fallback to auth context user if API fails
                 if (user) {
+                    setSavedEmail(user.email || '');
                     setFormData({
                         name: user.name || '',
                         email: user.email || '',
@@ -75,43 +89,53 @@ const UpdateProfilePageContent = () => {
         fetchFreshProfile();
     }, []);
 
-    const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (file) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-                const result = reader.result as string;
-                setProfileImage(result);
-                setProfilePictureChanged(true);
-                setFormData(prev => ({
-                    ...prev,
-                    profilePicture: result
-                }));
-            };
-            reader.readAsDataURL(file);
+    const readCompressedImage = async (
+        e: React.ChangeEvent<HTMLInputElement>,
+        options: CompressionOptions,
+    ): Promise<string | null> => {
+        const input = e.target;
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return null;
+        if (!file.type.startsWith('image/')) {
+            toast.error(t('receipt.error_invalid_type'));
+            return null;
+        }
+        setImagesProcessing(count => count + 1);
+        try {
+            return await compressImageFile(file, options);
+        } catch (err) {
+            toast.error(t(err instanceof ImageTooLargeError ? 'profile.image.tooLarge' : 'profile.image.unreadable'));
+            return null;
+        } finally {
+            setImagesProcessing(count => count - 1);
         }
     };
 
-    const handleInstapayQRUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (file) {
-            if (file.size > 5 * 1024 * 1024) {
-                toast.error('QR image must be under 5MB');
-                return;
-            }
-            const reader = new FileReader();
-            reader.onloadend = () => {
-                const result = reader.result as string;
-                setInstapayQRImage(result);
-                setInstapayQRChanged(true);
-                setFormData(prev => ({
-                    ...prev,
-                    instapayQR: result
-                }));
-            };
-            reader.readAsDataURL(file);
-        }
+    const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const result = await readCompressedImage(e, PROFILE_PHOTO_COMPRESSION);
+        if (!result) return;
+        setProfileImage(result);
+        setProfilePictureChanged(true);
+        setFormData(prev => ({
+            ...prev,
+            profilePicture: result
+        }));
     };
+
+    const handleInstapayQRUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const result = await readCompressedImage(e, QR_COMPRESSION);
+        if (!result) return;
+        setInstapayQRImage(result);
+        setInstapayQRChanged(true);
+        setFormData(prev => ({
+            ...prev,
+            instapayQR: result
+        }));
+    };
+
+    const emailChanged = savedEmail !== ''
+        && formData.email.trim().toLowerCase() !== savedEmail.trim().toLowerCase();
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const { name, value } = e.target;
@@ -133,12 +157,22 @@ const UpdateProfilePageContent = () => {
             return;
         }
 
+        if (emailChanged && !currentPassword) {
+            const msg = t('profile.currentPassword.required');
+            setError(msg);
+            toast.error(msg);
+            return;
+        }
+
         // Only include text fields + changed images to avoid sending huge base64 on every save
         const submissionData: any = {
             name: formData.name,
             email: formData.email,
             phone: phone,
         };
+        if (emailChanged) {
+            submissionData.currentPassword = currentPassword;
+        }
         if (profilePictureChanged) {
             submissionData.profilePicture = formData.profilePicture;
         }
@@ -313,6 +347,28 @@ const UpdateProfilePageContent = () => {
                             </div>
                         </motion.div>
 
+                        {emailChanged && (
+                            <div className="form-group">
+                                <label htmlFor="current-password">
+                                    <FiLock className="label-icon" />
+                                    {t('profile.currentPassword.label')}
+                                </label>
+                                <div className="input-wrapper">
+                                    <input
+                                        id="current-password"
+                                        type="password"
+                                        name="currentPassword"
+                                        value={currentPassword}
+                                        onChange={(e) => setCurrentPassword(e.target.value)}
+                                        autoComplete="current-password"
+                                        required
+                                    />
+                                    <div className="focus-border"></div>
+                                </div>
+                                <p className="upload-hint">{t('profile.currentPassword.hint')}</p>
+                            </div>
+                        )}
+
                         <motion.div
                             className="form-group"
                             initial={{ opacity: 0, x: -10 }}
@@ -449,7 +505,7 @@ const UpdateProfilePageContent = () => {
                         <button
                             type="submit"
                             className="save-btn"
-                            disabled={isLoading}
+                            disabled={isLoading || imagesProcessing > 0}
                         >
                             {isLoading ? (
                                 <div className="btn-loading">

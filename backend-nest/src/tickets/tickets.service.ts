@@ -16,6 +16,9 @@ import { createHash, randomBytes } from 'node:crypto';
 
 const hashQr = (token: string) => `sha256:${createHash('sha256').update(token).digest('hex')}`;
 
+// Tickets can be scanned from this long before the event date.
+const SCAN_OPENS_BEFORE_MS = 24 * 60 * 60 * 1000;
+
 @Injectable()
 export class TicketsService {
   private readonly logger = new Logger(TicketsService.name);
@@ -50,6 +53,7 @@ export class TicketsService {
     }>,
   ): Promise<TicketDocument[]> {
     const tickets: TicketDocument[] = [];
+    const created: TicketDocument[] = [];
 
     for (const seat of selectedSeats) {
       const seatFilter = {
@@ -98,7 +102,9 @@ export class TicketsService {
       });
 
       try {
-        tickets.push(await ticket.save());
+        const saved = await ticket.save();
+        tickets.push(saved);
+        created.push(saved);
       } catch (error: any) {
         if (error?.code !== 11000) throw error;
         const concurrentTicket = await this.ticketModel.findOne(seatFilter).exec();
@@ -107,7 +113,41 @@ export class TicketsService {
       }
     }
 
-    return tickets;
+    if (created.length === 0) return tickets;
+    const discarded = await this.discardTicketsOutsideBooking(bookingId, created);
+    return tickets.filter(ticket => !discarded.has(String(ticket._id)));
+  }
+
+  /**
+   * The seats were read before the tickets were written. If a cancellation or
+   * rejection was applied in between, the tickets just created for those seats are removed.
+   */
+  private async discardTicketsOutsideBooking(
+    bookingId: string,
+    created: TicketDocument[],
+  ): Promise<Set<string>> {
+    const booking = await this.bookingModel
+      .findById(bookingId)
+      .select('status hasTheaterSeating selectedSeats numberOfTickets')
+      .lean()
+      .exec();
+    const valid = new Set<string>();
+    if (booking?.status === 'confirmed') {
+      if (booking.hasTheaterSeating) {
+        for (const s of booking.selectedSeats || []) {
+          valid.add(`${s.section || 'main'}-${s.row}-${s.seatNumber}`);
+        }
+      } else {
+        for (let n = 1; n <= booking.numberOfTickets; n++) valid.add(`general-General-${n}`);
+      }
+    }
+    const stale = created.filter(t => !valid.has(`${t.section}-${t.seatRow}-${t.seatNumber}`));
+    if (stale.length > 0) {
+      await this.ticketModel
+        .deleteMany({ _id: { $in: stale.map(t => t._id) }, isScanned: { $ne: true } } as any)
+        .exec();
+    }
+    return new Set(stale.map(t => String(t._id)));
   }
 
   /**
@@ -118,6 +158,12 @@ export class TicketsService {
     return user?.role === UserRole.ADMIN;
   }
 
+  /** Organizer rights over an event require both ownership and the Organizer role at request time. */
+  private isManagingOrganizer(event: EventDocument, user: any): boolean {
+    return user?.role === UserRole.ORGANIZER
+      && event.organizerId.toString() === user._id?.toString();
+  }
+
   private async assertBookingAccess(bookingId: string, user?: any): Promise<BookingDocument> {
     const booking = await this.bookingModel.findById(bookingId).exec();
     if (!booking) throw new NotFoundException('Booking not found');
@@ -125,7 +171,7 @@ export class TicketsService {
       return booking;
     }
     const event = await this.eventModel.findById(booking.eventId).exec();
-    if (!event || event.organizerId.toString() !== user._id?.toString()) {
+    if (!event || !this.isManagingOrganizer(event, user)) {
       throw new ForbiddenException('You are not authorised to access these tickets');
     }
     return booking;
@@ -134,7 +180,7 @@ export class TicketsService {
   private async assertEventAccess(eventId: any, user?: any): Promise<EventDocument> {
     const event = await this.eventModel.findById(eventId).exec();
     if (!event) throw new NotFoundException('Event not found');
-    if (!user || this.isAdmin(user) || user.role === UserRole.SCANNER || event.organizerId.toString() === user._id?.toString()) {
+    if (!user || this.isAdmin(user) || user.role === UserRole.SCANNER || this.isManagingOrganizer(event, user)) {
       return event;
     }
     throw new ForbiddenException('You are not authorised to access this event tickets');
@@ -201,10 +247,11 @@ export class TicketsService {
     expectedEventId?: string,
     expectedSection?: 'main' | 'balcony',
     requestingUser?: any,
+    requestId?: string,
   ): Promise<{
-    ticket: TicketDocument;
-    userEmail: string;
-    userPhone: string;
+    ticket: any;
+    userEmail?: string;
+    userPhone?: string;
     userName: string;
     seatRow: string;
     seatNumber: number;
@@ -231,6 +278,7 @@ export class TicketsService {
         qrData: qrData.startsWith('TICKET-v2-') ? hashQr(qrData) :
           /^TICKET-[a-f\d]{24}-[a-z\d_-]+$/i.test(qrData) ? qrData : null,
       })
+      .select('+scanRequestId')
       .populate('userId', 'name email phone')
       .populate('eventId', 'title date location startTime endTime')
       .populate('bookingId', 'status')
@@ -268,6 +316,9 @@ export class TicketsService {
       if (now >= expirationDate) {
         throw new BadRequestException('This event has already expired. Tickets cannot be scanned anymore.');
       }
+      if (now.getTime() < eventDate.getTime() - SCAN_OPENS_BEFORE_MS) {
+        throw new BadRequestException('This event has not started yet. Tickets can be scanned from 24 hours before the event date.');
+      }
     }
 
     // Check if booking is confirmed
@@ -279,11 +330,19 @@ export class TicketsService {
     }
 
     const user = ticket.userId as any;
+    // Door staff see who the ticket belongs to, without the buyer's contact details.
+    const isScannerRole = requestingUser?.role === UserRole.SCANNER;
+    const ticketData: any = typeof (ticket as any).toObject === 'function'
+      ? (ticket as any).toObject()
+      : { ...ticket };
+    delete ticketData.scanRequestId;
+    if (isScannerRole && ticketData.userId && typeof ticketData.userId === 'object') {
+      ticketData.userId = { _id: ticketData.userId._id, name: ticketData.userId.name };
+    }
 
     const baseResponse = {
-      ticket,
-      userEmail: user?.email || '',
-      userPhone: user?.phone || '',
+      ticket: ticketData,
+      ...(isScannerRole ? {} : { userEmail: user?.email || '', userPhone: user?.phone || '' }),
       userName: user?.name || '',
       seatRow: ticket.seatRow,
       seatNumber: ticket.seatNumber,
@@ -301,7 +360,18 @@ export class TicketsService {
       endTime: eventData?.endTime || '',
     };
 
+    const firstScanResponse = {
+      ...baseResponse,
+      isFree: true,
+      message: '✅ Valid ticket! This is the first scan. Seat is free to enter.',
+    };
+    const isRetryOf = (claimed: { scanRequestId?: string; scannedBy?: unknown } | null) =>
+      Boolean(requestId)
+      && claimed?.scanRequestId === requestId
+      && String(claimed?.scannedBy) === String(scannedByUserId);
+
     if (ticket.isScanned) {
+      if (isRetryOf(ticket)) return firstScanResponse;
       // Already scanned - not free
       return {
         ...baseResponse,
@@ -314,10 +384,22 @@ export class TicketsService {
     const scannedAt = new Date();
     const claimedTicket = await this.ticketModel.findOneAndUpdate(
       { _id: ticket._id, isScanned: false },
-      { $set: { isScanned: true, scannedAt, scannedBy: new Types.ObjectId(scannedByUserId) } },
+      { $set: {
+        isScanned: true,
+        scannedAt,
+        scannedBy: new Types.ObjectId(scannedByUserId),
+        ...(requestId ? { scanRequestId: requestId } : {}),
+      } },
       { returnDocument: 'after' },
     ).exec();
     if (!claimedTicket) {
+      if (requestId) {
+        const winner = await this.ticketModel
+          .findById(ticket._id)
+          .select('+scanRequestId')
+          .exec();
+        if (isRetryOf(winner)) return firstScanResponse;
+      }
       return {
         ...baseResponse,
         isFree: false,
@@ -325,38 +407,44 @@ export class TicketsService {
       };
     }
 
-    // Remove this seat from any pending cancellation request on the booking
+    // Remove this seat from any pending cancellation request on the booking.
+    // A general-admission request has no seat list and is closed by the first scan.
     try {
-      const fullBooking = await this.bookingModel.findById(ticket.bookingId).exec();
-      if (fullBooking?.cancellationRequest?.status === 'pending') {
-        const seatKey = `${ticket.section}-${ticket.seatRow}-${ticket.seatNumber}`;
-        const remaining = (fullBooking.cancellationRequest.seatsToCancel || []).filter(
-          (s: any) => `${s.section}-${s.row}-${s.seatNumber}` !== seatKey,
-        );
-        if (remaining.length === 0) {
-          // No seats left in the request — reset it
-          fullBooking.cancellationRequest = {
-            status: 'none',
-            requestedAt: null,
-            reason: '',
-            seatsToCancel: [],
-            cancelAll: false,
-          } as any;
-        } else {
-          fullBooking.cancellationRequest.seatsToCancel = remaining as any;
-          fullBooking.cancellationRequest.cancelAll = false;
-        }
-        await fullBooking.save();
-      }
+      const seat = { row: ticket.seatRow, seatNumber: ticket.seatNumber, section: ticket.section };
+      await this.bookingModel.updateOne(
+        {
+          _id: booking._id,
+          'cancellationRequest.status': 'pending',
+          'cancellationRequest.seatsToCancel': { $elemMatch: seat },
+        } as any,
+        {
+          $pull: { 'cancellationRequest.seatsToCancel': seat },
+          $set: { 'cancellationRequest.cancelAll': false },
+        } as any,
+      ).exec();
+      await this.bookingModel.updateOne(
+        {
+          _id: booking._id,
+          'cancellationRequest.status': 'pending',
+          'cancellationRequest.seatsToCancel': { $size: 0 },
+        } as any,
+        {
+          $set: {
+            cancellationRequest: {
+              status: 'none',
+              requestedAt: null,
+              reason: '',
+              seatsToCancel: [],
+              cancelAll: false,
+            },
+          },
+        } as any,
+      ).exec();
     } catch (err) {
       this.logger.error(`Error updating cancellation request after scan:`, err);
     }
 
-    return {
-      ...baseResponse,
-      isFree: true,
-      message: '✅ Valid ticket! This is the first scan. Seat is free to enter.',
-    };
+    return firstScanResponse;
   }
 
   /**
@@ -383,7 +471,18 @@ export class TicketsService {
   }
 
   /**
-   * Delete tickets for specific seats of a booking (partial cancellation).
+   * Delete the unused tickets of a booking whose cancellation was approved.
+   */
+  async deleteUnscannedTicketsForBooking(bookingId: string): Promise<number> {
+    const result = await this.ticketModel
+      .deleteMany({ bookingId: new Types.ObjectId(bookingId), isScanned: { $ne: true } })
+      .exec();
+    this.logger.log(`Deleted ${result.deletedCount} tickets for booking ${bookingId}`);
+    return result.deletedCount;
+  }
+
+  /**
+   * Delete the unused tickets for specific seats of a booking (partial cancellation).
    */
   async deleteTicketsForSeats(
     bookingId: string,
@@ -397,6 +496,7 @@ export class TicketsService {
           seatRow: seat.row,
           seatNumber: seat.seatNumber,
           section: seat.section,
+          isScanned: { $ne: true },
         })
         .exec();
       deletedCount += result.deletedCount;

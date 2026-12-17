@@ -3,6 +3,7 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { FiAlertCircle, FiEye, FiEyeOff } from 'react-icons/fi';
 import api from '@/services/api';
+import { handleOtpPaste } from '@/utils/otpPaste';
 import { toast } from 'react-toastify';
 import PasswordStrengthIndicator from '@/components/shared/PasswordStrengthIndicator';
 import '@/components/RegisterForm.css';
@@ -315,6 +316,7 @@ const SetPasswordContent = () => {
                                             maxLength={1}
                                             value={digit}
                                             onChange={(e) => handleOtpChange(e, index)}
+                                            onPaste={(e) => handleOtpPaste(e, setOtp)}
                                             onKeyDown={(e) => handleOtpKeyDown(index, e)}
                                             autoFocus={index === 0}
                                         />

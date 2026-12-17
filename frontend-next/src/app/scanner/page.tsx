@@ -28,7 +28,8 @@ const ScannerDashboard = () => {
 
     const fetchEvents = async () => {
         try {
-            const res = await api.get('/event/approved');
+            // Includes events waiting for re-approval, whose tickets are still valid.
+            const res = await api.get('/event/scannable').catch(() => api.get('/event/approved'));
             const data = res.data.success ? res.data.data : (res.data.events || res.data || []);
             const eventsList = Array.isArray(data) ? data : [];
 

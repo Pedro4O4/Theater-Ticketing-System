@@ -1,9 +1,20 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Error as MongooseError, Model } from 'mongoose';
 import { Theater, TheaterDocument } from './schemas/theater.schema';
 import { UserRole } from '../users/schemas/user.schema';
 import { assertImageReference } from '../config/image-data';
+import { isSellableSeat, reconcileRowLabels, seatKey } from './seat-layout';
+
+// Event dates are stored as a calendar day, so a show is treated as not ended
+// until well into the night that follows it.
+const EVENT_END_GRACE_MS = 36 * 60 * 60_000;
+
+function definedOnly<T extends object>(value: T): Partial<T> {
+    return Object.fromEntries(
+        Object.entries(value).filter(([, entry]) => entry !== undefined),
+    ) as Partial<T>;
+}
 
 @Injectable()
 export class TheatersService {
@@ -63,9 +74,7 @@ export class TheatersService {
                         rows: mainFloor.rows,
                         seatsPerRow: mainFloor.seatsPerRow,
                         aislePositions: mainFloor.aislePositions || [],
-                        rowLabels:
-                            mainFloor.rowLabels ||
-                            this.generateRowLabels(mainFloor.rows, ''),
+                        rowLabels: reconcileRowLabels(mainFloor.rowLabels, mainFloor.rows, 'main'),
                     },
                     hasBalcony: layout.hasBalcony || false,
                     balcony: layout.hasBalcony
@@ -73,9 +82,7 @@ export class TheatersService {
                             rows: balcony.rows || 0,
                             seatsPerRow: balcony.seatsPerRow || 0,
                             aislePositions: balcony.aislePositions || [],
-                            rowLabels:
-                                balcony.rowLabels ||
-                                this.generateRowLabels(balcony.rows || 0, 'BALC-'),
+                            rowLabels: reconcileRowLabels(balcony.rowLabels, balcony.rows || 0, 'balcony'),
                         }
                         : { rows: 0, seatsPerRow: 0, aislePositions: [], rowLabels: [] },
                     removedSeats: layout.removedSeats || [],
@@ -107,7 +114,7 @@ export class TheatersService {
         }
         return this.theaterModel
             .find(filter)
-            .populate('createdBy', 'name email')
+            .populate('createdBy', 'name')
             .sort({ createdAt: -1 })
             .exec();
     }
@@ -115,7 +122,7 @@ export class TheatersService {
     async findOne(id: string): Promise<TheaterDocument> {
         const theater = await this.theaterModel
             .findById(id)
-            .populate('createdBy', 'name email')
+            .populate('createdBy', 'name')
             .exec();
         if (!theater) {
             throw new NotFoundException('Theater not found');
@@ -123,11 +130,37 @@ export class TheatersService {
         return theater;
     }
 
-    private assertTheaterManager(theater: TheaterDocument, user: any): void {
-        const isAdmin = user?.role === UserRole.ADMIN;
-        const isCreator = theater.createdBy?.toString() === user?._id?.toString();
-        if (!isAdmin && !isCreator) {
-            throw new ForbiddenException('Only the theater creator or an admin can modify this theater');
+    private assertTheaterManager(user: any): void {
+        if (user?.role !== UserRole.ADMIN) {
+            throw new ForbiddenException('Only an admin can modify theaters');
+        }
+    }
+
+    private async assertSeatsInUseRemain(id: string, before: any, after: any): Promise<void> {
+        const events = await this.eventModel
+            .find({
+                theater: id,
+                hasTheaterSeating: true,
+                status: { $in: ['approved', 'pending'] },
+                date: { $gte: new Date(Date.now() - EVENT_END_GRACE_MS) },
+            })
+            .select('bookedSeats')
+            .lean()
+            .exec();
+
+        const lost = new Set<string>();
+        for (const event of events) {
+            for (const seat of (event as any).bookedSeats || []) {
+                if (isSellableSeat(before, seat) && !isSellableSeat(after, seat)) {
+                    lost.add(seatKey(seat));
+                }
+            }
+        }
+        if (lost.size > 0) {
+            const listed = [...lost].slice(0, 10).join(', ');
+            throw new ConflictException(
+                `This change would remove or disable ${lost.size} seat(s) that are held, booked or reserved for an upcoming event (${listed}${lost.size > 10 ? ', ...' : ''}). Keep those seats in the layout or free them first.`,
+            );
         }
     }
 
@@ -136,10 +169,11 @@ export class TheatersService {
         if (!theater) {
             throw new NotFoundException('Theater not found');
         }
-        this.assertTheaterManager(theater, user);
+        this.assertTheaterManager(user);
 
+        const before: any = theater.toObject();
         const { name, description, layout, seatConfig, isActive, image } = updateDto;
-        assertImageReference(image);
+        if (image !== theater.image) assertImageReference(image);
 
         if (name) theater.name = name;
         if (description !== undefined) theater.description = description;
@@ -147,35 +181,22 @@ export class TheatersService {
         if (image !== undefined) theater.image = image;
 
         if (layout) {
+            // Merge from plain objects: request DTOs carry unset fields as undefined.
             if (layout.stage) {
-                theater.layout.stage = { ...theater.layout.stage, ...layout.stage };
+                theater.set('layout.stage', { ...before.layout.stage, ...definedOnly(layout.stage) });
             }
             if (layout.mainFloor) {
-                theater.layout.mainFloor = {
-                    ...theater.layout.mainFloor,
-                    ...layout.mainFloor,
-                    rowLabels:
-                        layout.mainFloor.rowLabels ||
-                        this.generateRowLabels(
-                            layout.mainFloor.rows || theater.layout.mainFloor.rows,
-                            '',
-                        ),
-                };
+                const floor: any = { ...before.layout.mainFloor, ...definedOnly(layout.mainFloor) };
+                floor.rowLabels = reconcileRowLabels(floor.rowLabels, floor.rows, 'main');
+                theater.set('layout.mainFloor', floor);
             }
             if (layout.hasBalcony !== undefined) {
                 theater.layout.hasBalcony = layout.hasBalcony;
             }
             if (layout.balcony) {
-                theater.layout.balcony = {
-                    ...theater.layout.balcony,
-                    ...layout.balcony,
-                    rowLabels:
-                        layout.balcony.rowLabels ||
-                        this.generateRowLabels(
-                            layout.balcony.rows || theater.layout.balcony.rows,
-                            'BALC-',
-                        ),
-                };
+                const floor: any = { ...before.layout.balcony, ...definedOnly(layout.balcony) };
+                floor.rowLabels = reconcileRowLabels(floor.rowLabels, floor.rows, 'balcony');
+                theater.set('layout.balcony', floor);
             }
 
             if (layout.removedSeats !== undefined)
@@ -200,6 +221,10 @@ export class TheatersService {
             theater.seatConfig = seatConfig;
         }
 
+        if (layout || seatConfig) {
+            await this.assertSeatsInUseRemain(id, before, theater.toObject());
+        }
+
         try {
             const updatedTheater = await theater.save();
             return updatedTheater;
@@ -218,7 +243,7 @@ export class TheatersService {
         if (!theater) {
             throw new NotFoundException('Theater not found');
         }
-        this.assertTheaterManager(theater, user);
+        this.assertTheaterManager(user);
 
         // Check if any events are using this theater
         const eventsUsingTheater = await this.eventModel.countDocuments({ theater: id }).exec();
@@ -238,38 +263,28 @@ export class TheatersService {
         if (!theater) {
             throw new NotFoundException('Theater not found');
         }
-        this.assertTheaterManager(theater, user);
+        this.assertTheaterManager(user);
 
+        const before: any = theater.toObject();
+        const merged: any[] = [...(before.seatConfig || [])];
         seatConfig.forEach((newSeat) => {
-            const existingIndex = theater.seatConfig.findIndex(
+            const changes = definedOnly(newSeat);
+            const existingIndex = merged.findIndex(
                 (s) =>
                     s.row === newSeat.row &&
                     s.seatNumber === newSeat.seatNumber &&
-                    s.section === newSeat.section,
+                    (s.section || 'main') === (newSeat.section || 'main'),
             );
 
             if (existingIndex >= 0) {
-                theater.seatConfig[existingIndex] = {
-                    ...theater.seatConfig[existingIndex],
-                    ...newSeat,
-                };
+                merged[existingIndex] = { ...merged[existingIndex], ...changes };
             } else {
-                theater.seatConfig.push(newSeat);
+                merged.push(changes);
             }
         });
+        theater.set('seatConfig', merged);
+        await this.assertSeatsInUseRemain(id, before, theater.toObject());
 
         return theater.save();
-    }
-
-    private generateRowLabels(count: number, prefix = ''): string[] {
-        const labels = [];
-        for (let i = 0; i < count; i++) {
-            if (i < 26) {
-                labels.push(prefix + String.fromCharCode(65 + i));
-            } else {
-                labels.push(prefix + 'R' + (i + 1));
-            }
-        }
-        return labels;
     }
 }

@@ -232,7 +232,9 @@ export function auditSeats(
       b.status === 'pending' &&
       !b.isReceiptUploaded &&
       b.pendingExpiresAt &&
-      new Date(b.pendingExpiresAt).getTime() + expiryGraceMs <= now.getTime()
+      // Cleanup leaves an unpaid booking for 10 minutes after its deadline.
+      new Date(b.pendingExpiresAt).getTime() + 600_000 + expiryGraceMs <=
+        now.getTime()
     )
       add('EXPIRED_PENDING_BOOKING', undefined, b._id);
     for (const s of seats) {

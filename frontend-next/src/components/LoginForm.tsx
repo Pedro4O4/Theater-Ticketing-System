@@ -8,6 +8,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { toast } from "react-toastify";
 import api from "@/services/api";
+import { handleOtpPaste } from "@/utils/otpPaste";
 import './LoginForm.css';
 
 interface FormData {
@@ -101,7 +102,8 @@ export default function LoginForm() {
         try {
             await api.post("/auth/verify-registration", {
                 email: formData.email.toLowerCase(),
-                otp: otpString
+                otp: otpString,
+                password: formData.password
             });
 
             toast.success("Account verified successfully!");
@@ -254,6 +256,7 @@ export default function LoginForm() {
                                             maxLength={1}
                                             value={digit}
                                             onChange={(e) => handleOtpChange(e, index)}
+                                            onPaste={(e) => handleOtpPaste(e, setOtp)}
                                             autoFocus={index === 0}
                                             inputMode="numeric"
                                             pattern="[0-9]*"

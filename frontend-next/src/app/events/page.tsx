@@ -10,6 +10,7 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import EventCard from '@/components/Event Components/EventCard';
 import { Event } from '@/types/event';
 import { findActiveUnpaidBookings, getUnpaidBookingEventId, UnpaidBooking } from '@/utils/unpaidBooking';
+import { formatCountdown, secondsUntil } from '@/utils/countdown';
 import '@/components/Event Components/EventList.css';
 
 const EventListPage = () => {
@@ -67,7 +68,7 @@ const EventListPage = () => {
         };
     }, [refreshUnpaidBooking]);
 
-    const activeUnpaidBookings = unpaidBookings.filter(booking => new Date(booking.pendingExpiresAt).getTime() > now);
+    const activeUnpaidBookings = unpaidBookings.filter(booking => booking.deadline > now);
 
     // Fetch events immediately — no dependency on auth state
     useEffect(() => {
@@ -198,10 +199,7 @@ const EventListPage = () => {
                         const pendingEventId = getUnpaidBookingEventId(booking);
                         const pendingEventTitle = (typeof booking.eventId === 'object' && booking.eventId.title)
                             || events.find(event => event._id === pendingEventId)?.title || t('events.paymentTickets');
-                        const paymentSecondsLeft = Math.max(0, Math.ceil((new Date(booking.pendingExpiresAt).getTime() - now) / 1000));
-                        const paymentTimeLeft = paymentSecondsLeft >= 3600
-                            ? `${Math.floor(paymentSecondsLeft / 3600)}:${String(Math.floor((paymentSecondsLeft % 3600) / 60)).padStart(2, '0')}:${String(paymentSecondsLeft % 60).padStart(2, '0')}`
-                            : `${Math.floor(paymentSecondsLeft / 60)}:${String(paymentSecondsLeft % 60).padStart(2, '0')}`;
+                        const paymentTimeLeft = formatCountdown(secondsUntil(booking.deadline, now));
                         return <div key={booking._id} className="pending-payment-notice" role="status">
                             <div className="pending-payment-icon"><FiCreditCard size={22} /></div>
                             <div className="pending-payment-copy">

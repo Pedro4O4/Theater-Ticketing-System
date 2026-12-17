@@ -11,6 +11,8 @@ import { ProtectedRoute } from '@/auth/ProtectedRoute';
 import { toast } from 'react-toastify';
 import '@/components/Event Components/EventBookings.css';
 import Loader from '@/components/shared/Loader';
+import ConfirmationDialog from '@/components/AdminComponent/ConfirmationDialog';
+import { buildTheaterReportCsv, buildTheaterReportRows } from './report';
 
 interface BookingSeat {
     row: string;
@@ -68,6 +70,7 @@ const EventBookingsPage = () => {
     const [isLoading, setIsLoading] = useState(true);
     const [actionLoading, setActionLoading] = useState<string | null>(null);
     const [isExpired, setIsExpired] = useState(false);
+    const [bookingToReject, setBookingToReject] = useState<Booking | null>(null);
 
     // Receipt Modal State
     const [selectedReceipt, setSelectedReceipt] = useState<string | null>(null);
@@ -220,109 +223,8 @@ const EventBookingsPage = () => {
                 throw new Error('Failed to fetch theater layout');
             }
 
-            const allLayoutSeats: any[] = response.data.data.seats;
-            
-            // Map of active bookings (Confirmed or Pending) by seat key
-            // We ignore Rejected bookings as per user request ("dont give me rejected chairs")
-            const activeBookingsMap = new Map<string, { seat: BookingSeat, status: string, user: BookingUser }>();
-            
-            bookings.forEach(booking => {
-                if (booking.status === 'confirmed' || booking.status === 'pending') {
-                    booking.selectedSeats?.forEach(seat => {
-                        const key = `${seat.section}-${seat.row}-${seat.seatNumber}`;
-                        activeBookingsMap.set(key, { 
-                            seat, 
-                            status: booking.status === 'confirmed' ? 'Confirmed' : 'Pending',
-                            user: booking.StandardId
-                        });
-                    });
-                }
-            });
-
-            // Identity rejected seats to exclude them if needed
-            const rejectedSeatsSet = new Set<string>();
-            bookings.forEach(booking => {
-                if (booking.status === 'rejected') {
-                    booking.selectedSeats?.forEach(seat => {
-                        rejectedSeatsSet.add(`${seat.section}-${seat.row}-${seat.seatNumber}`);
-                    });
-                }
-            });
-
-            // Filter and Map seats for CSV
-            const reportData = allLayoutSeats
-                .filter(layoutSeat => {
-                    const key = `${layoutSeat.section}-${layoutSeat.row}-${layoutSeat.seatNumber}`;
-                    // Exclude seats that are currently rejected
-                    return !rejectedSeatsSet.has(key);
-                })
-                .map(layoutSeat => {
-                    const key = `${layoutSeat.section}-${layoutSeat.row}-${layoutSeat.seatNumber}`;
-                    const activeInfo = activeBookingsMap.get(key);
-                    
-                    if (activeInfo) {
-                        return [
-                            layoutSeat.seatLabel || `${layoutSeat.row}${layoutSeat.seatNumber}`,
-                            activeInfo.seat.attendeeFirstName || '',
-                            activeInfo.seat.attendeeLastName || '',
-                            activeInfo.seat.attendeePhone || '',
-                            activeInfo.status
-                        ];
-                    } else {
-                        return [
-                            layoutSeat.seatLabel || `${layoutSeat.row}${layoutSeat.seatNumber}`,
-                            '',
-                            '',
-                            '',
-                            'Free'
-                        ];
-                    }
-                });
-
-            // Sort: Section (Main > Balcony), Row (A > Z), Seat Number (1 > ...)
-            reportData.sort((a, b) => {
-                // We don't have section info directly in the processed array easily, 
-                // but we can re-derive it or just use the label if it's formatted.
-                // Better to sort by the raw layout seat objects first.
-                return 0; // Handled below by sorting the layout seats first
-            });
-
-            // Re-doing the map with sorting from the start
-            const sortedLayoutSeats = [...allLayoutSeats]
-                .filter(ls => !rejectedSeatsSet.has(`${ls.section}-${ls.row}-${ls.seatNumber}`))
-                .sort((a, b) => {
-                    if (a.section !== b.section) return a.section === 'main' ? -1 : 1;
-                    if (a.row !== b.row) return a.row.localeCompare(b.row);
-                    return a.seatNumber - b.seatNumber;
-                });
-
-            const rows = sortedLayoutSeats.map(ls => {
-                const key = `${ls.section}-${ls.row}-${ls.seatNumber}`;
-                const activeInfo = activeBookingsMap.get(key);
-                
-                // Dynamic side designation for the report: 1-11 Right, 12+ Left
-                const side = ls.seatNumber <= 11 ? 'Right' : 'Left';
-                const seatLabel = `${ls.row}${ls.seatNumber} (${side})`;
-
-                return [
-                    seatLabel,
-                    activeInfo ? (activeInfo.seat.attendeeFirstName || '') : '',
-                    activeInfo ? (activeInfo.seat.attendeeLastName || '') : '',
-                    activeInfo ? (activeInfo.seat.attendeePhone || '') : '',
-                    activeInfo ? activeInfo.status : 'Free'
-                ];
-            });
-
-            // CSV Header
-            const headers = ['Seat', 'First Name', 'Last Name', 'Phone Number', 'Status'];
-            const BOM = '\uFEFF';
-            const csvContent = BOM + [
-                `"Event:","${eventTitle.replace(/"/g, '""')}"`,
-                `"Theater Seating Report (Active & Free Chairs)"`,
-                '',
-                headers.join(','),
-                ...rows.map(row => row.map(cell => `"${String(cell || '').replace(/"/g, '""')}"`).join(','))
-            ].join('\n');
+            const rows = buildTheaterReportRows(response.data.data.seats, bookings);
+            const csvContent = buildTheaterReportCsv(eventTitle, rows);
 
             const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
             const link = document.createElement('a');
@@ -599,7 +501,7 @@ const EventBookingsPage = () => {
                                                                 </motion.button>
                                                                 <motion.button
                                                                     className="eb-reject-btn"
-                                                                    onClick={() => handleStatusUpdate(booking._id, 'rejected')}
+                                                                    onClick={() => setBookingToReject(booking)}
                                                                     disabled={actionLoading === booking._id}
                                                                     whileHover={{ scale: 1.03 }}
                                                                     whileTap={{ scale: 0.97 }}
@@ -699,15 +601,19 @@ const EventBookingsPage = () => {
                                                         }}>
                                                             <h4 style={{ margin: '0 0 10px', color: borderColor, fontSize: '0.9rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
                                                                 <FiGrid size={14} />
-                                                                {req.cancelAll
-                                                                    ? `Requested to return ALL ${booking.selectedSeats?.length || 0} seats`
-                                                                    : `Requested to return ${req.seatsToCancel?.length || 0} seat(s)`
+                                                                {!booking.hasTheaterSeating
+                                                                    ? (req.cancelAll || !req.seatsToCancel?.length
+                                                                        ? `Requested to return ALL ${booking.numberOfTickets || 0} ticket(s)`
+                                                                        : `Requested to return ${req.seatsToCancel.length} ticket(s)`)
+                                                                    : req.cancelAll
+                                                                        ? `Requested to return ALL ${booking.selectedSeats?.length || 0} seats`
+                                                                        : `Requested to return ${req.seatsToCancel?.length || 0} seat(s)`
                                                                 }
                                                             </h4>
                                                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                                                                {(req.cancelAll
+                                                                {((req.cancelAll
                                                                     ? booking.selectedSeats
-                                                                    : req.seatsToCancel || []
+                                                                    : req.seatsToCancel) || []
                                                                 ).map((seat, sIdx) => (
                                                                     <span key={sIdx} style={{
                                                                         padding: '4px 12px', borderRadius: '8px',
@@ -845,6 +751,23 @@ const EventBookingsPage = () => {
                     )}
                 </motion.div>
             </div>
+
+            <ConfirmationDialog
+                isOpen={bookingToReject !== null}
+                variant="danger"
+                title="Reject this booking?"
+                message={bookingToReject?.isReceiptUploaded
+                    ? 'A payment receipt was uploaded for this booking. Rejecting it releases the seats or tickets for other buyers.'
+                    : 'Rejecting this booking releases its seats or tickets for other buyers.'}
+                itemName={bookingToReject?.StandardId?.name}
+                confirmText="Reject booking"
+                onConfirm={() => {
+                    const booking = bookingToReject;
+                    setBookingToReject(null);
+                    if (booking) handleStatusUpdate(booking._id, 'rejected');
+                }}
+                onCancel={() => setBookingToReject(null)}
+            />
 
             {/* Receipt Modal */}
             <AnimatePresence>
