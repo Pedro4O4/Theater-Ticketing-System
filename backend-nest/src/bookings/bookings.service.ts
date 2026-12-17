@@ -461,7 +461,9 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
 
     private getRowLabels(floor: any, section: 'main' | 'balcony'): string[] {
         if (Array.isArray(floor?.rowLabels) && floor.rowLabels.length > 0) {
-            return floor.rowLabels.map((row: unknown) => String(row));
+            const labels: string[] = floor.rowLabels.map((row: unknown) => String(row));
+            // Older layouts kept the names of rows that were later removed.
+            return labels.slice(0, Number(floor.rows) || 0);
         }
         const prefix = section === 'balcony' ? 'BALC-' : '';
         return Array.from(

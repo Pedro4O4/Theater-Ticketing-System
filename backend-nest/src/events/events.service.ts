@@ -144,6 +144,15 @@ export class EventsService {
         ]).exec();
     }
 
+    /** Events whose tickets can be checked in at the door, including ones waiting for re-approval. */
+    async findScannable() {
+        return this.eventModel
+            .find({ $or: [{ status: 'approved' }, { status: 'pending', reapprovalPending: true }] })
+            .select('title date startTime location status')
+            .lean()
+            .exec();
+    }
+
     async findAll(): Promise<EventDocument[]> {
         return this.eventModel.find().select('-otp -otpExpires').exec();
     }
@@ -160,6 +169,7 @@ export class EventsService {
         if (
             event.status !== 'approved' &&
             user?.role !== UserRole.ADMIN &&
+            !(user?.role === UserRole.SCANNER && event.reapprovalPending) &&
             !this.isOwningOrganizer(event.organizerId, user)
         ) {
             throw new NotFoundException('Event not found');
@@ -169,7 +179,9 @@ export class EventsService {
 
     async findImage(id: string): Promise<{ type: string; bytes: Buffer }> {
         const event = isValidObjectId(id)
-            ? await this.eventModel.findOne({ _id: id, status: 'approved' }).select('image').lean().exec()
+            ? await this.eventModel
+                .findOne({ _id: id, $or: [{ status: 'approved' }, { reapprovalPending: true }] })
+                .select('image').lean().exec()
             : null;
         // Raster types only; gif is accepted for images stored before uploads were restricted.
         const match = /^data:(image\/(?:png|jpe?g|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(event?.image || '');
@@ -260,9 +272,10 @@ export class EventsService {
 
         // Prevent revoking an approved event if it has bookings
         if (
-            event.status === 'approved' &&
             changes.status &&
-            changes.status !== 'approved'
+            (event.status === 'approved'
+                ? changes.status !== 'approved'
+                : event.reapprovalPending && changes.status === 'declined')
         ) {
             const bookingCount = await this.bookingModel.countDocuments({ eventId: event._id } as any);
             if (bookingCount > 0) {
@@ -503,6 +516,11 @@ export class EventsService {
         if (needsReapproval) {
             // Decided against the stored status, in case it was approved meanwhile.
             fields.status = { $cond: [{ $eq: ['$status', 'approved'] }, 'pending', '$status'] };
+            fields.reapprovalPending = {
+                $cond: [{ $eq: ['$status', 'approved'] }, true, { $ifNull: ['$reapprovalPending', false] }],
+            };
+        } else if (changes.status === 'approved' || changes.status === 'declined') {
+            fields.reapprovalPending = false;
         }
         fields.updatedAt = new Date();
         pipeline.push({ $set: fields });
@@ -664,7 +682,7 @@ export class EventsService {
             throw new ForbiddenException('Only admins can delete approved events');
         }
 
-        if (event.status !== 'approved') {
+        if (event.status !== 'approved' && !event.reapprovalPending) {
             throw new BadRequestException(
                 'OTP verification is only required for approved events',
             );
@@ -680,7 +698,7 @@ export class EventsService {
         const context = ['delete-event', id, String(user._id)];
         const challenge = newOtp(secret, context);
         const updated = await this.eventModel.updateOne(
-            { _id: event._id, status: 'approved', ...canIssueOtp() },
+            { _id: event._id, status: event.status, ...canIssueOtp() },
             { $set: challenge.fields },
         );
         if (updated.modifiedCount !== 1) throw tooMany();
@@ -702,7 +720,10 @@ export class EventsService {
             throw new BadRequestException('Invalid or expired OTP');
         }
 
-        const claim = { _id: event._id, status: 'approved', ...unusedOtp(event.otp) };
+        if (event.status !== 'approved' && !event.reapprovalPending) {
+            throw new BadRequestException('Invalid or expired OTP');
+        }
+        const claim = { _id: event._id, status: event.status, ...unusedOtp(event.otp) };
         const context = ['delete-event', id, String(user._id)];
         if (!otpMatches(secret, context, event.otp || '', otp)) {
             if (event.otp) await this.eventModel.updateOne(claim, { $inc: { otpAttempts: 1 } });
@@ -735,7 +756,7 @@ export class EventsService {
             throw new ForbiddenException('You are not authorised to delete this event');
         }
 
-        if (event.status === 'approved') {
+        if (event.status === 'approved' || event.reapprovalPending) {
             throw new BadRequestException(
                 'Approved events require OTP verification. Please use the OTP verification endpoint.',
             );

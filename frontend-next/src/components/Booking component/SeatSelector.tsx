@@ -212,7 +212,7 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
         // The backend validates against the configured labels. Re-generating labels here
         // caused valid custom layouts (and some balconies) to render as empty seats.
         const labels = Array.isArray(floor.rowLabels) && floor.rowLabels.length > 0
-            ? floor.rowLabels.map(String)
+            ? floor.rowLabels.map(String).slice(0, floor.rows)
             : generateRowLabels(floor.rows, section === 'balcony' ? 'BALC-' : '');
         const stagePos = theaterData.layout.stage?.position || 'top';
 

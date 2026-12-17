@@ -37,7 +37,7 @@ export const resizeRowLabels = (labels: string[], count: number, prefix = '') =>
 /** Saved names always win; names are generated only for rows that have none. */
 export const effectiveRowLabels = (floor: FloorRows, prefix = '') => {
     const saved = floor.rowLabels?.length ? floor.rowLabels.map(String) : [];
-    return saved.length < floor.rows ? resizeRowLabels(saved, floor.rows, prefix) : saved;
+    return saved.length < floor.rows ? resizeRowLabels(saved, floor.rows, prefix) : saved.slice(0, floor.rows);
 };
 
 const remapSectionCorridors = (

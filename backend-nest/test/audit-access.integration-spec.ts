@@ -192,6 +192,103 @@ describe('Events, theaters, accounts and sessions', () => {
     });
   });
 
+  describe('an approved event waiting for re-approval', () => {
+    const scannable = (user: any) =>
+      h.http().get('/api/v1/event/scannable').set('Cookie', auth(user));
+    beforeEach(async () => {
+      await put(f.owner, { description: 'Changed after approval' }).expect(200);
+      expect(await freshEvent()).toMatchObject({
+        status: 'pending',
+        reapprovalPending: true,
+      });
+    });
+
+    test('stays available to door scanners', async () => {
+      const list = await scannable(f.scanner).expect(200);
+      expect(list.body.data.map((e: any) => e._id)).toContain(f.eventId);
+      await h
+        .http()
+        .get(`/api/v1/event/${f.eventId}`)
+        .set('Cookie', auth(f.scanner))
+        .expect(200);
+      await h
+        .http()
+        .get(`/api/v1/event/${f.eventId}`)
+        .set('Cookie', auth(f.buyer))
+        .expect(404);
+    });
+
+    test('the scanner list is for scanners and admins', async () => {
+      await scannable(f.admin).expect(200);
+      await scannable(f.buyer).expect(403);
+      await h.http().get('/api/v1/event/scannable').expect(401);
+    });
+
+    test('a never-approved pending event is not listed for scanning', async () => {
+      await h
+        .model('Event')
+        .updateOne({ _id: f.eventId }, { reapprovalPending: false });
+      const list = await scannable(f.scanner).expect(200);
+      expect(list.body.data).toHaveLength(0);
+    });
+
+    test('cannot be declined while it has bookings', async () => {
+      await h
+        .model('Event')
+        .updateOne({ _id: f.eventId }, { status: 'approved' });
+      await h.book(f);
+      await h
+        .model('Event')
+        .updateOne({ _id: f.eventId }, { status: 'pending' });
+      await put(f.admin, { status: 'declined' }).expect(400);
+      await put(f.admin, { status: 'approved' }).expect(200);
+      expect((await freshEvent()).reapprovalPending).toBe(false);
+    });
+
+    test('cannot be deleted without the admin code', async () => {
+      await h
+        .http()
+        .delete(`/api/v1/event/${f.eventId}`)
+        .set('Cookie', auth(f.owner))
+        .expect(400);
+      expect(await freshEvent()).not.toBeNull();
+    });
+  });
+
+  describe('row names left over from removed rows', () => {
+    beforeEach(() =>
+      h
+        .model('Theater')
+        .updateOne(
+          { _id: f.theater._id },
+          { 'layout.mainFloor.rowLabels': ['A', 'B', 'C', 'D'] },
+        ),
+    );
+
+    test('are not offered as seats', async () => {
+      const res = await h
+        .http()
+        .get(`/api/v1/booking/event/${f.eventId}/seats`)
+        .set('Cookie', auth(f.buyer))
+        .expect(200);
+      const body = JSON.stringify(res.body);
+      expect(body).toContain('"row":"B"');
+      expect(body).not.toContain('"row":"C"');
+      expect(body).not.toContain('"row":"D"');
+    });
+
+    test('cannot be booked', async () => {
+      await expect(h.book(f, [seat(1, 'main', 'C')])).rejects.toThrow();
+    });
+  });
+
+  test('the raw seat ledger route is admin-only', async () => {
+    const path = `/api/v1/theater/event-layout/${f.theater._id}/${f.eventId}`;
+    await h.http().get(path).expect(401);
+    await h.http().get(path).set('Cookie', auth(f.buyer)).expect(403);
+    await h.http().get(path).set('Cookie', auth(f.admin)).expect(200);
+  });
+
   describe('organizer reservations', () => {
     test('owner and admin see reserved and taken seats separately', async () => {
       await put(f.owner, { preBookedSeats: [position(3)] }).expect(200);

@@ -28,18 +28,31 @@ export const isRetryableScanError = (error: unknown): boolean => {
     return !response || [502, 503, 504].includes(response.status);
 };
 
+const rejectsRequestId = (error: unknown): boolean => {
+    const response = (error as { response?: { status: number; data?: { message?: unknown } } } | null)?.response;
+    return response?.status === 400 && String(response.data?.message ?? '').includes('requestId should not exist');
+};
+
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /** Sends one scan, repeating it with the same requestId while the outcome is unknown. */
 export async function submitScan<T>(request: ScanRequest, delays: readonly number[] = RETRY_DELAYS_MS): Promise<T> {
+    let body: object = request;
     for (let attempt = 0; ; attempt++) {
         try {
-            const response = await api.post('/tickets/scan', request, {
+            const response = await api.post('/tickets/scan', body, {
                 timeout: SCAN_TIMEOUT_MS,
                 validateStatus: (status: number) => status === 201 || status === 409,
             });
             return response.data as T;
         } catch (error) {
+            if (body === request && rejectsRequestId(error)) {
+                // A backend from before requestId existed; frontend and backend deploy separately.
+                const { qrData, eventId, section } = request;
+                body = { qrData, eventId, section };
+                attempt--;
+                continue;
+            }
             if (!isRetryableScanError(error) || attempt >= delays.length) throw error;
             await wait(delays[attempt]);
         }

@@ -45,6 +45,14 @@ export class EventsController {
         return { success: true, data };
     }
 
+    @Get('scannable')
+    @UseGuards(JwtAuthGuard, RolesGuard)
+    @Roles(UserRole.SCANNER, UserRole.ADMIN)
+    async findScannable() {
+        const data = await this.eventsService.findScannable();
+        return { success: true, data };
+    }
+
     @Get('all')
     @UseGuards(JwtAuthGuard, RolesGuard)
     @Roles(UserRole.ADMIN)

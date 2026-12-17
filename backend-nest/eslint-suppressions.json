@@ -153,16 +153,16 @@
       "count": 15
     },
     "@typescript-eslint/no-unsafe-assignment": {
-      "count": 79
+      "count": 80
     },
     "@typescript-eslint/no-unsafe-call": {
       "count": 15
     },
     "@typescript-eslint/no-unsafe-member-access": {
-      "count": 189
+      "count": 190
     },
     "@typescript-eslint/no-unsafe-return": {
-      "count": 10
+      "count": 9
     },
     "@typescript-eslint/no-unused-vars": {
       "count": 2
@@ -174,7 +174,7 @@
       "count": 4
     },
     "prettier/prettier": {
-      "count": 1803
+      "count": 1807
     }
   },
   "src/bookings/schemas/booking.schema.ts": {
@@ -229,7 +229,7 @@
       "count": 13
     },
     "prettier/prettier": {
-      "count": 109
+      "count": 116
     }
   },
   "src/events/events.module.ts": {
@@ -256,7 +256,7 @@
       "count": 1
     },
     "@typescript-eslint/no-unsafe-member-access": {
-      "count": 53
+      "count": 54
     },
     "@typescript-eslint/no-unsafe-return": {
       "count": 1
@@ -265,12 +265,12 @@
       "count": 1
     },
     "prettier/prettier": {
-      "count": 693
+      "count": 713
     }
   },
   "src/events/schemas/event.schema.ts": {
     "prettier/prettier": {
-      "count": 90
+      "count": 93
     }
   },
   "src/mail/mail.module.ts": {
@@ -329,7 +329,7 @@
       "count": 4
     },
     "prettier/prettier": {
-      "count": 65
+      "count": 67
     }
   },
   "src/theaters/theaters.module.ts": {

@@ -70,6 +70,8 @@ export class TheatersController {
     }
 
     @Get('event-layout/:theaterId/:eventId')
+    @UseGuards(JwtAuthGuard, RolesGuard)
+    @Roles(UserRole.ADMIN)
     async getTheaterForEvent(
         @Param('theaterId') theaterId: string,
         @Param('eventId') eventId: string,

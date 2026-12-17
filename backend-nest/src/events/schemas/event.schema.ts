@@ -107,6 +107,10 @@ export class Event {
     })
     status: string;
 
+    // Set while an event that was already approved waits for review of an edit.
+    @Prop({ default: false })
+    reapprovalPending: boolean;
+
     @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Theater', default: null })
     theater: Theater | MongooseSchema.Types.ObjectId;
 

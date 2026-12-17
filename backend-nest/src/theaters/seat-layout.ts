@@ -61,7 +61,7 @@ export function isSellableSeat(theater: any, seat: SeatRef): boolean {
   if (!floor) return false;
 
   const stored = Array.isArray(floor.rowLabels)
-    ? floor.rowLabels.map(String)
+    ? floor.rowLabels.map(String).slice(0, Number(floor.rows) || 0)
     : [];
   const labels = stored.length
     ? stored
