@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 
-const lifetimeMs = 10 * 60_000;
+export const otpLifetimeMs = 10 * 60_000;
 export const otpResendMs = 60_000;
 export const otpMaxAttempts = 5;
 
@@ -18,7 +18,7 @@ export function newOtp(secret: string, context: string[]) {
     fields: {
       otp: `${salt}:${digest(secret, context, salt, code).toString('hex')}`,
       otpAttempts: 0,
-      otpExpires: new Date(Date.now() + lifetimeMs),
+      otpExpires: new Date(Date.now() + otpLifetimeMs),
     },
   };
 }
@@ -34,7 +34,7 @@ export function canIssueOtp() {
     $or: [
       { otpExpires: { $exists: false } },
       { otpExpires: null },
-      { otpExpires: { $lte: new Date(Date.now() + lifetimeMs - otpResendMs) } },
+      { otpExpires: { $lte: new Date(Date.now() + otpLifetimeMs - otpResendMs) } },
     ],
   };
 }

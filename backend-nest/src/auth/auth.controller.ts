@@ -3,7 +3,7 @@ import { AuthService } from './auth.service';
 import { BookingsService } from '../bookings/bookings.service';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
-import { EmailDto, LoginDto, NewPasswordDto, RegisterDto, ResetPasswordDto, VerifyEmailDto } from './auth.dto';
+import { EmailDto, LoginDto, NewPasswordDto, RegisterDto, ResetPasswordDto, VerifyRegistrationDto } from './auth.dto';
 import { OptionalSessionGuard, SESSION_COOKIE, sessionCookieOptions, writeSession } from './session';
 
 @Controller('api/v1/auth')
@@ -23,8 +23,8 @@ export class AuthController {
     @Post('verify-registration')
     @HttpCode(HttpStatus.OK)
     @Throttle({ default: { limit: 15, ttl: 60_000 } })
-    async verifyRegistration(@Body() { email, otp }: VerifyEmailDto) {
-        const data = await this.authService.verifyRegistration(email, otp);
+    async verifyRegistration(@Body() { email, otp, password }: VerifyRegistrationDto) {
+        const data = await this.authService.verifyRegistration(email, otp, password);
         return { success: true, data };
     }
 

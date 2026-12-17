@@ -23,7 +23,7 @@ export class TheatersController {
 
     @Post()
     @UseGuards(JwtAuthGuard, RolesGuard)
-    @Roles(UserRole.ADMIN, UserRole.ORGANIZER)
+    @Roles(UserRole.ADMIN)
     async create(@Body() createTheaterDto: TheaterFieldsDto, @Req() req: any) {
         const data = await this.theatersService.create(createTheaterDto, req.user._id);
         return { success: true, data };
@@ -43,7 +43,7 @@ export class TheatersController {
 
     @Put(':id')
     @UseGuards(JwtAuthGuard, RolesGuard)
-    @Roles(UserRole.ADMIN, UserRole.ORGANIZER)
+    @Roles(UserRole.ADMIN)
     async update(@Param('id') id: string, @Body() updateTheaterDto: TheaterFieldsDto, @Req() req: any) {
         const data = await this.theatersService.update(id, updateTheaterDto, req.user);
         return { success: true, data };
@@ -51,7 +51,7 @@ export class TheatersController {
 
     @Delete(':id')
     @UseGuards(JwtAuthGuard, RolesGuard)
-    @Roles(UserRole.ADMIN, UserRole.ORGANIZER)
+    @Roles(UserRole.ADMIN)
     async remove(@Param('id') id: string, @Req() req: any) {
         await this.theatersService.hardDelete(id, req.user);
         return { success: true, message: 'Theater deleted successfully' };
@@ -59,7 +59,7 @@ export class TheatersController {
 
     @Put(':id/seat-config')
     @UseGuards(JwtAuthGuard, RolesGuard)
-    @Roles(UserRole.ADMIN, UserRole.ORGANIZER)
+    @Roles(UserRole.ADMIN)
     async updateSeatConfig(
         @Param('id') id: string,
         @Body() { seatConfig }: TheaterSeatConfigDto,

@@ -54,7 +54,7 @@ export class TicketsController {
   @Roles(UserRole.ORGANIZER, UserRole.SCANNER)
   @Post('scan')
   async scanTicket(@Body() body: ScanTicketDto, @Req() req: any) {
-    const result = await this.ticketsService.scanTicket(body.qrData, req.user._id, body.eventId, body.section, req.user);
+    const result = await this.ticketsService.scanTicket(body.qrData, req.user._id, body.eventId, body.section, req.user, body.requestId);
     if (!result.isFree) throw new ConflictException(result);
     return result;
   }

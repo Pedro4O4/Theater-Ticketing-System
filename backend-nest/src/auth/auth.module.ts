@@ -10,6 +10,7 @@ import { MailModule } from '../mail/mail.module';
 import { JwtStrategy } from './jwt.strategy';
 import { PendingRegistration, PendingRegistrationSchema } from './schemas/pending-registration.schema';
 import { BookingsModule } from '../bookings/bookings.module';
+import { OtpLimit, OtpLimitSchema } from './otp-limits';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { BookingsModule } from '../bookings/bookings.module';
     ConfigModule,
     MongooseModule.forFeature([
       { name: PendingRegistration.name, schema: PendingRegistrationSchema },
+      { name: OtpLimit.name, schema: OtpLimitSchema },
     ]),
     JwtModule.registerAsync({
       imports: [ConfigModule],

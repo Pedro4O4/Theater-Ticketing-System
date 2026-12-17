@@ -32,6 +32,7 @@ import { UsersController } from '../../src/users/users.controller';
 import { UsersService } from '../../src/users/users.service';
 import { User, UserSchema, UserRole } from '../../src/users/schemas/user.schema';
 import { configureHttp } from '../../src/config/http';
+import { OtpLimit, OtpLimitSchema } from '../../src/auth/otp-limits';
 
 export const TEST_ORIGIN = 'http://localhost:3000';
 const renderQr = qrcode.toDataURL.bind(qrcode);
@@ -44,6 +45,7 @@ export const schemas = [
   { name: Booking.name, schema: BookingSchema },
   { name: SeatHold.name, schema: SeatHoldSchema },
   { name: Ticket.name, schema: TicketSchema },
+  { name: OtpLimit.name, schema: OtpLimitSchema },
 ];
 
 export type TestSeat = {

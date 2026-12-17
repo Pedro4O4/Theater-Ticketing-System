@@ -12,6 +12,16 @@ export function writeSession(response: Response, token: string) {
   });
 }
 
+// Activity renews a session, but never past this long after the login itself.
+export const SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
+
+export function sessionLifetimeSeconds(setting?: string): number {
+  const match = /^([1-9]\d*)([smhd])$/.exec(setting || '');
+  if (!match) return 30 * 60;
+  const units: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+  return Math.min(30 * 60, Number(match[1]) * units[match[2]]);
+}
+
 export function sessionCookieOptions() {
   return {
     httpOnly: true,

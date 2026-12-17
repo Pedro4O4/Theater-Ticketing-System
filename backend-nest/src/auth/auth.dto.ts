@@ -36,6 +36,12 @@ export class VerifyEmailDto extends EmailDto {
   otp: string;
 }
 
+export class VerifyRegistrationDto extends VerifyEmailDto {
+  @IsString()
+  @Length(1, 128)
+  password: string;
+}
+
 export class NewPasswordDto extends EmailDto {
   @IsString()
   @Length(1, 128)

@@ -34,6 +34,12 @@ export class UpdateProfileDto extends ContactDto {
   @IsOptional()
   @IsString()
   profilePicture?: string;
+
+  // Required by the service when the email address changes.
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  currentPassword?: string;
 }
 
 export class CreateManagedUserDto extends ContactDto {
