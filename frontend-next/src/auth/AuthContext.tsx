@@ -1,5 +1,5 @@
 "use client";
-import React, { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState, ReactNode } from "react";
 import { toast } from "react-toastify";
 import api, { AUTH_EXPIRED_EVENT, clearStoredAuth } from "../services/api";
 import { User, ApiResponse, AuthResponse } from "../types/auth";
@@ -24,7 +24,16 @@ interface AuthContextType {
     logout: () => Promise<{ success: boolean; error?: string }>;
     updateUser: (userData: Partial<User>) => void;
     loading: boolean;
+    /** True when the session could not be checked (offline or server error). */
+    sessionError: boolean;
+    retrySession: () => void;
 }
+
+/** Only these responses say that the stored session is no longer valid. */
+const isSignedOutResponse = (error: unknown) => {
+    const status = (error as { response?: { status?: number } } | null)?.response?.status;
+    return status === 401 || status === 403;
+};
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -32,6 +41,14 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const [user, setUser] = useState<User | null>(null);
     const [authenticated, setAuthenticated] = useState(false);
     const [loading, setLoading] = useState(true);
+    const [sessionError, setSessionError] = useState(false);
+    const [sessionAttempt, setSessionAttempt] = useState(0);
+
+    const retrySession = useCallback(() => {
+        setLoading(true);
+        setSessionError(false);
+        setSessionAttempt(attempt => attempt + 1);
+    }, []);
 
     useEffect(() => {
         let active = true;
@@ -39,6 +56,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             if (!active) return;
             setUser(null);
             setAuthenticated(false);
+            setSessionError(false);
             setLoading(false);
         };
         const fetchUser = async () => {
@@ -48,12 +66,17 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 if (res.data.success) {
                     setUser(res.data.data);
                     setAuthenticated(true);
+                    setSessionError(false);
                 } else {
                     resetAuth();
                 }
-            } catch {
-                clearStoredAuth();
-                resetAuth();
+            } catch (error) {
+                if (isSignedOutResponse(error)) {
+                    clearStoredAuth();
+                    resetAuth();
+                } else if (active) {
+                    setSessionError(true);
+                }
             } finally {
                 if (active) setLoading(false);
             }
@@ -67,7 +90,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             active = false;
             window.removeEventListener(AUTH_EXPIRED_EVENT, resetAuth);
         };
-    }, []);
+    }, [sessionAttempt]);
 
     const login = async (credentials: { email: string; password: string }): Promise<LoginResult> => {
         try {
@@ -77,6 +100,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 const { user } = response.data.data;
                 setUser(user);
                 setAuthenticated(true);
+                setSessionError(false);
                 return { success: true, user };
             }
 
@@ -137,7 +161,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             login,
             logout,
             updateUser,
-            loading
+            loading,
+            sessionError,
+            retrySession
         }}>
             {children}
         </AuthContext.Provider>

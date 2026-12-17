@@ -16,6 +16,7 @@ interface ConfirmationDialogProps {
     disabled?: boolean;
     variant?: 'danger' | 'warning' | 'info';
     itemName?: string;
+    note?: string;
 }
 
 const ConfirmationDialog: React.FC<ConfirmationDialogProps> = ({
@@ -29,7 +30,8 @@ const ConfirmationDialog: React.FC<ConfirmationDialogProps> = ({
     isLoading = false,
     disabled = false,
     variant = 'danger',
-    itemName
+    itemName,
+    note = 'This action cannot be undone.'
 }) => {
     const getIcon = () => {
         switch (variant) {
@@ -84,7 +86,7 @@ const ConfirmationDialog: React.FC<ConfirmationDialogProps> = ({
 
                         <div className="dialog-warning-note">
                             <FiAlertTriangle />
-                            <span>This action cannot be undone.</span>
+                            <span>{note}</span>
                         </div>
 
                         <div className="dialog-actions">

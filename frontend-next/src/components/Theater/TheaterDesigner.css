@@ -1197,23 +1197,14 @@
         top: 60px;
     }
 
-    .seat {
-        width: 26px;
-        height: 26px;
+    .theater-designer {
+        padding: 10px;
     }
 
-    .seat-slot.empty {
-        width: 26px;
-        height: 26px;
-    }
-
-    .seat-number {
-        font-size: 0.55rem;
-    }
-
-    .row-label {
-        width: 30px;
-        font-size: 0.7rem;
+    .theater-designer .theater-frame-header {
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 10px 12px;
     }
 
     .row-actions {
@@ -1584,4 +1575,119 @@
 .save-label-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+}
+
+/* ===== Scaled canvas =====
+   The canvas is laid out at its natural size (32px seats on every screen) and
+   scaled as a whole. Rules are scoped so they win over the buyer's seat map styles,
+   which use some of the same class names. */
+.theater-designer .td-viewport {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    padding: 16px;
+    overflow: auto;
+    background: rgba(0, 0, 0, 0.2);
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+}
+
+.theater-designer .td-sizer {
+    position: relative;
+    margin: 0 auto;
+}
+
+.theater-designer .td-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: max-content;
+    padding: 20px;
+    transform-origin: top left;
+    transition: none;
+}
+
+.theater-designer .td-canvas .section {
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 20px;
+}
+
+.theater-designer .td-canvas .seats-grid {
+    overflow: visible;
+    padding-bottom: 10px;
+}
+
+.theater-designer .td-canvas .seat-row > .row-label:first-child,
+.theater-designer .td-canvas .seat-row > .row-label:last-child {
+    position: static;
+}
+
+.theater-designer .td-zoom-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-inline-start: auto;
+}
+
+.theater-designer .td-zoom-controls button {
+    width: 40px;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(139, 92, 246, 0.2);
+    border: 1px solid rgba(139, 92, 246, 0.3);
+    border-radius: 8px;
+    color: #e2e8f0;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+
+.theater-designer .td-zoom-controls button:hover {
+    background: rgba(139, 92, 246, 0.4);
+}
+
+.theater-designer .td-zoom-value {
+    min-width: 48px;
+    text-align: center;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #a78bfa;
+}
+
+/* A label being dragged or resized must receive the gesture instead of the scroller. */
+.theater-designer .theater-label.interactive,
+.theater-designer .theater-label.interactive .label-resize-handle {
+    touch-action: none;
+}
+
+@media (hover: none) {
+    .theater-designer .theater-label.interactive .label-resize-handle {
+        opacity: 1;
+    }
+
+    .theater-designer .theater-label.interactive .label-resize-handle::after {
+        top: -16px;
+        left: -16px;
+        right: -16px;
+        bottom: -16px;
+    }
+}
+
+/* Held or booked by a user: shown, but not selectable */
+.theater-designer .seat.taken,
+.theater-designer .seat.taken:hover {
+    background: #1a1a1a;
+    border-color: #ef4444;
+    box-shadow: none;
+    transform: none;
+    opacity: 0.75;
+    cursor: not-allowed;
+}
+
+.theater-designer .taken-icon {
+    color: #ef4444;
+    font-size: 0.9rem;
 }

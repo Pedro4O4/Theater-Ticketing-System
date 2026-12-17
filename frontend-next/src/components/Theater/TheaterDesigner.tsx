@@ -1,7 +1,7 @@
 'use client';
 
 // TheaterDesigner.tsx - Enhanced with vertical + horizontal corridors, seat removal, drag-drop
-import React, { useState, useCallback, useMemo, useEffect, MouseEvent, ChangeEvent, DragEvent } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useLayoutEffect, MouseEvent, ChangeEvent, DragEvent } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     FiGrid, FiMaximize2, FiMinimize2, FiSave, FiPlus, FiMinus,
@@ -9,6 +9,10 @@ import {
     FiTrash2, FiMove, FiSlash, FiX, FiCheck, FiRotateCcw, FiRotateCw, FiMaximize
 } from 'react-icons/fi';
 import { useAuth } from '@/auth/AuthContext';
+import {
+    effectiveRowLabels, flipHCorridors, resizeHCorridors, resizeRowLabels, rowLabelPrefix,
+    type TheaterSection,
+} from './theaterGeometry';
 import './TheaterDesigner.css';
 
 // Type definitions
@@ -92,7 +96,13 @@ interface TheaterDesignerProps {
     onRowClick?: (section: string, row: string, seatsPerRow: number) => void;
     showLabelAccents?: boolean;
     allowLabelDragging?: boolean;
+    // Seats (by seatKey) that are shown as taken and cannot be painted
+    unavailableSeatKeys?: ReadonlySet<string>;
 }
+
+const MAX_ZOOM = 2;
+const MIN_FIT_ZOOM = 0.1;
+const VIEWPORT_PADDING = 16;
 
 // Tool modes for admin
 const TOOLS = {
@@ -139,7 +149,8 @@ const TheaterDesigner = ({
     onSeatClick,
     onRowClick,
     showLabelAccents = false,
-    allowLabelDragging = false
+    allowLabelDragging = false,
+    unavailableSeatKeys
 }: TheaterDesignerProps) => {
     // Default layout
     const defaultLayout: TheaterLayout = {
@@ -184,8 +195,18 @@ const TheaterDesigner = ({
     const [draggingLabel, setDraggingLabel] = useState<number | null>(null);
     const [resizingLabel, setResizingLabel] = useState<ResizeInfo | null>(null);
     const wasDragging = React.useRef<boolean>(false);
+    const activePointerId = React.useRef<number | null>(null);
     const canvasRef = React.useRef<HTMLDivElement | null>(null);
+    const viewportRef = React.useRef<HTMLDivElement | null>(null);
     const hasInitialSync = React.useRef<boolean>(false);
+
+    // The canvas is laid out at its natural size and scaled as a whole, so seats and
+    // pixel-positioned labels keep the same relationship on every screen.
+    const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
+    const [viewportWidth, setViewportWidth] = useState(0);
+    // Room for labels that sit outside the canvas box, in unscaled pixels.
+    const [bleed, setBleed] = useState({ x: 0, top: 0, bottom: 0 });
+    const userZoomed = React.useRef<boolean>(false);
 
     // History state for undo/redo
     const [history, setHistory] = useState<any[]>([]);
@@ -207,12 +228,10 @@ const TheaterDesigner = ({
     useEffect(() => {
         if (!canvasRef.current || labels.length === 0) return;
 
-        // Logical dimensions are needed for percentage-to-pixel conversion
-        const rect = canvasRef.current.getBoundingClientRect();
-        if (rect.width === 0) return; // Not ready yet
-
-        const logicalWidth = rect.width / zoomLevel;
-        const logicalHeight = rect.height / zoomLevel;
+        // Logical (untransformed) dimensions are needed for percentage-to-pixel conversion
+        const logicalWidth = canvasRef.current.offsetWidth;
+        const logicalHeight = canvasRef.current.offsetHeight;
+        if (logicalWidth === 0) return; // Not ready yet
 
         const needsMigration = labels.some(l => !l.isPixelBased);
 
@@ -236,44 +255,83 @@ const TheaterDesigner = ({
         }
     // Pixel-based labels do not need reconversion while they are being dragged.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [labels.length, zoomLevel]);
+    }, [labels.length, naturalSize.width]);
 
     const saveToHistory = useCallback(() => {
         setHistory(prev => [...prev.slice(-49), createSnapshot()]); // Keep last 50 actions
         setRedoStack([]);
     }, [createSnapshot]);
 
-    const handleAutoFit = useCallback(() => {
-        if (!canvasRef.current) return;
+    useLayoutEffect(() => {
+        const canvas = canvasRef.current;
+        const viewport = viewportRef.current;
+        if (!canvas || !viewport) return;
 
-        const container = canvasRef.current.parentElement;
-        if (!container) return;
+        const measure = () => {
+            const width = canvas.offsetWidth;
+            const height = canvas.offsetHeight;
+            setNaturalSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }));
+            setViewportWidth(viewport.clientWidth);
+        };
 
-        // Reset scale temporarily to measure untransformed size
-        const originalTransform = canvasRef.current.style.transform;
-        canvasRef.current.style.transform = 'scale(1)';
-
-        const canvasWidth = canvasRef.current.offsetWidth;
-        const containerWidth = container.clientWidth - 80; // Accounting for 40px padding on each side
-
-        canvasRef.current.style.transform = originalTransform;
-
-        if (canvasWidth === 0) return;
-
-        const scaleX = containerWidth / canvasWidth;
-        // Limit zoom to be between 0.3 and 1.0 for auto-fit
-        const newZoom = Math.max(0.3, Math.min(1, scaleX));
-        setZoomLevel(Number(newZoom.toFixed(2)));
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(canvas);
+        observer.observe(viewport);
+        return () => observer.disconnect();
     }, []);
 
-    useEffect(() => {
-        if (!hasInitialSync.current && layout.mainFloor.rows > 0) {
-            // Small delay to ensure measurements are accurate
-            const timer = setTimeout(handleAutoFit, 300);
-            hasInitialSync.current = true;
-            return () => clearTimeout(timer);
+    useLayoutEffect(() => {
+        const canvas = canvasRef.current;
+        // Held steady during a gesture: resizing the margins would move the canvas under the pointer.
+        if (!canvas || naturalSize.width === 0 || draggingLabel || resizingLabel) return;
+
+        let x = 0;
+        let top = 0;
+        let bottom = 0;
+        canvas.querySelectorAll<HTMLElement>('.theater-label').forEach(element => {
+            // Covers the label whether its -50% centering transform is in effect or an
+            // animation's inline transform has replaced it.
+            const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = element;
+            x = Math.max(x, offsetWidth / 2 - offsetLeft, offsetLeft + offsetWidth - naturalSize.width);
+            top = Math.max(top, offsetHeight / 2 - offsetTop);
+            bottom = Math.max(bottom, offsetTop + offsetHeight - naturalSize.height);
+        });
+        const next = { x: Math.ceil(x), top: Math.ceil(top), bottom: Math.ceil(bottom) };
+        setBleed(prev => (prev.x === next.x && prev.top === next.top && prev.bottom === next.bottom ? prev : next));
+    }, [naturalSize, labels, activeSection, draggingLabel, resizingLabel]);
+
+    const stageWidth = naturalSize.width + 2 * bleed.x;
+    const fitZoom = useMemo(() => {
+        if (stageWidth <= 0 || viewportWidth <= 0) return 1;
+        const available = viewportWidth - 2 * VIEWPORT_PADDING;
+        return Math.max(MIN_FIT_ZOOM, Math.min(1, Math.floor((available / stageWidth) * 100) / 100));
+    }, [stageWidth, viewportWidth]);
+
+    useLayoutEffect(() => {
+        if (!userZoomed.current) setZoomLevel(fitZoom);
+    }, [fitZoom]);
+
+    const handleAutoFit = useCallback(() => {
+        userZoomed.current = false;
+        setZoomLevel(fitZoom);
+        if (viewportRef.current) viewportRef.current.scrollLeft = 0;
+    }, [fitZoom]);
+
+    const zoomBy = useCallback((factor: number) => {
+        userZoomed.current = true;
+        const next = Math.max(Math.min(fitZoom, 0.3), Math.min(MAX_ZOOM, zoomLevel * factor));
+        const rounded = Math.round(next * 100) / 100;
+        const viewport = viewportRef.current;
+        if (viewport && zoomLevel > 0) {
+            // Keep the middle of the visible area in place while zooming.
+            const center = viewport.scrollLeft + viewport.clientWidth / 2;
+            const scrollLeft = center * (rounded / zoomLevel) - viewport.clientWidth / 2;
+            requestAnimationFrame(() => { viewport.scrollLeft = Math.max(0, scrollLeft); });
         }
-    }, [handleAutoFit, layout.mainFloor.rows]);
+        setZoomLevel(rounded);
+    }, [fitZoom, zoomLevel]);
 
     const undo = useCallback(() => {
         if (history.length === 0) return;
@@ -348,25 +406,27 @@ const TheaterDesigner = ({
         }
     }, [initialLayout]);
 
-    // Label movement logic at window level for robustness
+    // Label movement logic at window level for robustness (mouse, touch and pen)
     useEffect(() => {
         if (!draggingLabel && !resizingLabel) return;
 
-        const handleMouseMove = (e: globalThis.MouseEvent) => {
-            if (!canvasRef.current) return;
+        const handlePointerMove = (e: globalThis.PointerEvent) => {
+            const canvas = canvasRef.current;
+            if (!canvas) return;
+            if (activePointerId.current !== null && e.pointerId !== activePointerId.current) return;
 
-            const rect = canvasRef.current.getBoundingClientRect();
-            // Crucial: rect contains the scaled pixels, so we divide by zoomLevel to get logical pixels
-            const logicalWidth = rect.width / zoomLevel;
-            const logicalHeight = rect.height / zoomLevel;
+            const rect = canvas.getBoundingClientRect();
+            // rect is in scaled screen pixels; stored coordinates are in unscaled canvas pixels
+            const scale = canvas.offsetWidth > 0 && rect.width > 0 ? rect.width / canvas.offsetWidth : zoomLevel;
+            const logicalWidth = rect.width / scale;
 
-            const mouseX = (e.clientX - rect.left) / zoomLevel;
-            const mouseY = (e.clientY - rect.top) / zoomLevel;
+            const pointerX = (e.clientX - rect.left) / scale;
+            const pointerY = (e.clientY - rect.top) / scale;
 
             if (draggingLabel) {
                 wasDragging.current = true;
-                const xOffset = mouseX - (logicalWidth / 2);
-                const yOffset = mouseY;
+                const xOffset = pointerX - (logicalWidth / 2);
+                const yOffset = pointerY;
 
                 setLabels(prev => prev.map(l =>
                     l.id === draggingLabel
@@ -384,10 +444,10 @@ const TheaterDesigner = ({
                     const labelCenterY = l.position.y;
 
                     if (resizingLabel.type === 'width') {
-                        const dist = Math.abs(mouseX - labelCenterX);
+                        const dist = Math.abs(pointerX - labelCenterX);
                         return { ...l, width: Math.max(60, dist * 2) };
                     } else if (resizingLabel.type === 'height') {
-                        const dist = Math.abs(mouseY - labelCenterY);
+                        const dist = Math.abs(pointerY - labelCenterY);
                         return { ...l, height: Math.max(24, dist * 2) };
                     }
                     return l;
@@ -395,49 +455,40 @@ const TheaterDesigner = ({
             }
         };
 
-        const handleMouseUp = () => {
-            if (draggingLabel || resizingLabel) {
-                // Keep wasDragging true for a short moment so onClick can see it
-                setTimeout(() => { wasDragging.current = false; }, 50);
-            }
+        const handlePointerEnd = (e: globalThis.PointerEvent) => {
+            if (activePointerId.current !== null && e.pointerId !== activePointerId.current) return;
+            activePointerId.current = null;
+            // Keep wasDragging true for a short moment so onClick can see it
+            setTimeout(() => { wasDragging.current = false; }, 50);
             setDraggingLabel(null);
             setResizingLabel(null);
         };
 
-        window.addEventListener('mousemove', handleMouseMove, { passive: true });
-        window.addEventListener('mouseup', handleMouseUp);
+        window.addEventListener('pointermove', handlePointerMove, { passive: true });
+        window.addEventListener('pointerup', handlePointerEnd);
+        window.addEventListener('pointercancel', handlePointerEnd);
         return () => {
-            window.removeEventListener('mousemove', handleMouseMove);
-            window.removeEventListener('mouseup', handleMouseUp);
+            window.removeEventListener('pointermove', handlePointerMove);
+            window.removeEventListener('pointerup', handlePointerEnd);
+            window.removeEventListener('pointercancel', handlePointerEnd);
         };
     }, [draggingLabel, resizingLabel, zoomLevel]); // REMOVED labels from dependency!
-
-    // Generate row labels (A, B, C, ...)
-    const generateRowLabels = useCallback((count: number, prefix: string = ''): string[] => {
-        return Array.from({ length: count }, (_, i) =>
-            prefix + String.fromCharCode(65 + (i % 26)) + (i >= 26 ? Math.floor(i / 26) : '')
-        );
-    }, []);
 
     // Get display order for rows based on stage position
     // Row 'A' should ALWAYS be the one closest to the stage.
     // If Stage is TOP: Rows are rendered A, B, C... (A is at index 0, at top)
     // If Stage is BOTTOM: Rows are rendered P, O, N... (A is at the bottom, closest to stage)
     const mainRowLabels = useMemo(() => {
-        const labels = layout.mainFloor.rowLabels?.length
-            ? layout.mainFloor.rowLabels.map(String)
-            : generateRowLabels(layout.mainFloor.rows);
+        const labels = effectiveRowLabels(layout.mainFloor, rowLabelPrefix('main'));
         const isStageAtBottom = layout.stage.position?.toLowerCase() === 'bottom';
         return isStageAtBottom ? [...labels].reverse() : labels;
-    }, [layout.mainFloor.rows, layout.mainFloor.rowLabels, layout.stage.position, generateRowLabels]);
+    }, [layout.mainFloor, layout.stage.position]);
 
     const balconyRowLabels = useMemo(() => {
-        const labels = layout.balcony.rowLabels?.length
-            ? layout.balcony.rowLabels.map(String)
-            : generateRowLabels(layout.balcony.rows, 'BALC-');
+        const labels = effectiveRowLabels(layout.balcony, rowLabelPrefix('balcony'));
         const isStageAtBottom = layout.stage.position?.toLowerCase() === 'bottom';
         return isStageAtBottom ? [...labels].reverse() : labels;
-    }, [layout.balcony.rows, layout.balcony.rowLabels, layout.stage.position, generateRowLabels]);
+    }, [layout.balcony, layout.stage.position]);
 
     // Handle seat click based on current tool
     const handleSeatClick = useCallback((row: string, seatNum: number, section: string, e: React.MouseEvent) => {
@@ -584,29 +635,52 @@ const TheaterDesigner = ({
     }, [vCorridors]);
 
     // Handle layout changes
-    const updateMainFloor = useCallback((key: keyof FloorConfig, value: number | number[]) => {
+    const updateFloor = useCallback((section: TheaterSection, key: keyof FloorConfig, value: number | number[]) => {
         saveToHistory();
+        const floorKey = section === 'main' ? 'mainFloor' : 'balcony';
+        if (key === 'rows' && typeof value === 'number') {
+            const prefix = rowLabelPrefix(section);
+            const current = effectiveRowLabels(layout[floorKey], prefix);
+            const rowLabels = resizeRowLabels(current, value, prefix);
+            const stageAtBottom = layout.stage.position?.toLowerCase() === 'bottom';
+            setLayout(prev => ({
+                ...prev,
+                [floorKey]: { ...prev[floorKey], rows: value, rowLabels }
+            }));
+            setHCorridors(prev => resizeHCorridors(prev, section, current.length, value, stageAtBottom));
+            return;
+        }
         setLayout(prev => ({
             ...prev,
-            mainFloor: { ...prev.mainFloor, [key]: value }
+            [floorKey]: { ...prev[floorKey], [key]: value }
         }));
-    }, [saveToHistory]);
+    }, [saveToHistory, layout]);
 
-    const updateBalcony = useCallback((key: keyof FloorConfig, value: number | number[]) => {
-        saveToHistory();
-        setLayout(prev => ({
-            ...prev,
-            balcony: { ...prev.balcony, [key]: value }
-        }));
-    }, [saveToHistory]);
+    const updateMainFloor = useCallback(
+        (key: keyof FloorConfig, value: number | number[]) => updateFloor('main', key, value),
+        [updateFloor],
+    );
+
+    const updateBalcony = useCallback(
+        (key: keyof FloorConfig, value: number | number[]) => updateFloor('balcony', key, value),
+        [updateFloor],
+    );
 
     const updateStage = useCallback((key: keyof StageConfig, value: string | number) => {
         saveToHistory();
+        if (key === 'position') {
+            const wasAtBottom = layout.stage.position?.toLowerCase() === 'bottom';
+            if (wasAtBottom !== (String(value).toLowerCase() === 'bottom')) {
+                const mainCount = mainRowLabels.length;
+                const balconyCount = balconyRowLabels.length;
+                setHCorridors(prev => flipHCorridors(flipHCorridors(prev, 'main', mainCount), 'balcony', balconyCount));
+            }
+        }
         setLayout(prev => ({
             ...prev,
             stage: { ...prev.stage, [key]: value }
         }));
-    }, [saveToHistory]);
+    }, [saveToHistory, layout.stage.position, mainRowLabels.length, balconyRowLabels.length]);
 
     // Drag and drop handlers
     const handleDragStart = useCallback((e: MouseEvent | TouchEvent | PointerEvent, seatKey: string) => {
@@ -654,7 +728,7 @@ const TheaterDesigner = ({
         return totalPossible - removed - disabled;
     }, [layout, removedSeats, disabledSeats]);
 
-    // Handle save
+    // Handle save. Seat labels are generated by the backend.
     const handleSave = useCallback(() => {
         const seatConfigArray: SeatConfig[] = [];
 
@@ -662,21 +736,12 @@ const TheaterDesigner = ({
             for (let s = 1; s <= layout.mainFloor.seatsPerRow; s++) {
                 const seatKey = `main-${rowLabel}-${s}`;
                 if (!removedSeats.has(seatKey)) {
-                    const half = Math.ceil(layout.mainFloor.seatsPerRow / 2);
-                    const isStageTop = layout.stage.position === 'top';
-                    const isLeft = isStageTop ? (s <= half) : (s > half);
-                    const side = isLeft ? 'Left' : 'Right';
-                    // Seat number remains the same logical number from screen-left to right, or adjust if you want it relative to the side
-                    const localNum = s <= half ? s : s - half;
-                    const computedLabel = `Row ${rowLabel} - ${side} - Seat ${localNum}`;
-
                     seatConfigArray.push({
                         section: 'main',
                         row: rowLabel,
                         seatNumber: s,
                         seatType: seatCategories[seatKey] || 'standard',
-                        isActive: !disabledSeats.has(seatKey),
-                        seatLabel: computedLabel
+                        isActive: !disabledSeats.has(seatKey)
                     });
                 }
             }
@@ -687,20 +752,12 @@ const TheaterDesigner = ({
                 for (let s = 1; s <= layout.balcony.seatsPerRow; s++) {
                     const seatKey = `balcony-${rowLabel}-${s}`;
                     if (!removedSeats.has(seatKey)) {
-                        const half = Math.ceil(layout.balcony.seatsPerRow / 2);
-                        const isStageTop = layout.stage.position === 'top';
-                        const isLeft = isStageTop ? (s <= half) : (s > half);
-                        const side = isLeft ? 'Left' : 'Right';
-                        const localNum = s <= half ? s : s - half;
-                        const computedLabel = `Row ${rowLabel} - ${side} - Seat ${localNum}`;
-
                         seatConfigArray.push({
                             section: 'balcony',
                             row: rowLabel,
                             seatNumber: s,
                             seatType: seatCategories[seatKey] || 'standard',
-                            isActive: !disabledSeats.has(seatKey),
-                            seatLabel: computedLabel
+                            isActive: !disabledSeats.has(seatKey)
                         });
                     }
                 }
@@ -710,6 +767,13 @@ const TheaterDesigner = ({
         onSave?.({
             layout: {
                 ...layout,
+                mainFloor: {
+                    ...layout.mainFloor,
+                    rowLabels: effectiveRowLabels(layout.mainFloor, rowLabelPrefix('main'))
+                },
+                balcony: layout.hasBalcony
+                    ? { ...layout.balcony, rowLabels: effectiveRowLabels(layout.balcony, rowLabelPrefix('balcony')) }
+                    : layout.balcony,
                 seatCategories // Include this so it can be reloaded later
             },
             seatConfig: seatConfigArray,
@@ -774,7 +838,7 @@ const TheaterDesigner = ({
     }, [saveToHistory]);
 
     const handleCanvasClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-        if (currentTool !== TOOLS.LABEL) return;
+        if (currentTool !== TOOLS.LABEL || wasDragging.current) return;
 
         const rect = e.currentTarget.getBoundingClientRect();
         const x = ((e.clientX - rect.left) / rect.width) * 100;
@@ -802,7 +866,18 @@ const TheaterDesigner = ({
 
         let seatElement;
 
-        if (isDisabled) {
+        if (unavailableSeatKeys?.has(seatKey) && !isDisabled && !isRemoved) {
+            seatElement = (
+                <div
+                    key={seatKey}
+                    className="seat taken"
+                    title={`${row}${seatNum} - Taken (held or booked)`}
+                    aria-disabled="true"
+                >
+                    <FiSlash className="taken-icon" />
+                </div>
+            );
+        } else if (isDisabled) {
             // Disabled slot - no chair can be placed here, no + sign
             seatElement = (
                 <div
@@ -1150,25 +1225,6 @@ const TheaterDesigner = ({
                             <span>Save</span>
                         </button>
                     </div>
-
-                    <div className="toolbar-section zoom-controls">
-                        <button onClick={() => setZoomLevel(z => Math.max(0.5, z - 0.1))} title="Zoom Out">
-                            <FiMinimize2 />
-                        </button>
-                        <span className="zoom-value" onClick={handleAutoFit} title="Click to Auto-Fit">
-                            {Math.round(zoomLevel * 100)}%
-                        </span>
-                        <button onClick={() => setZoomLevel(z => Math.min(2, z + 0.1))} title="Zoom In">
-                            <FiMaximize2 />
-                        </button>
-                        <button
-                            className="tool-btn mini-tool"
-                            onClick={handleAutoFit}
-                            title="Fit to View"
-                        >
-                            <FiMaximize />
-                        </button>
-                    </div>
                 </motion.div>
             )}
 
@@ -1325,19 +1381,39 @@ const TheaterDesigner = ({
                             <span>BALCONY</span>
                         </button>
                     )}
+                    <div className="td-zoom-controls" dir="ltr">
+                        <button type="button" onClick={() => zoomBy(1 / 1.25)} title="Zoom Out" aria-label="Zoom out">
+                            <FiMinimize2 />
+                        </button>
+                        <span className="td-zoom-value">{Math.round(zoomLevel * 100)}%</span>
+                        <button type="button" onClick={() => zoomBy(1.25)} title="Zoom In" aria-label="Zoom in">
+                            <FiMaximize2 />
+                        </button>
+                        <button type="button" onClick={handleAutoFit} title="Fit to View" aria-label="Fit to view">
+                            <FiMaximize />
+                        </button>
+                    </div>
                 </div>
 
-                <div className="theater-canvas-container">
+                {/* Seat maps are always drawn left to right, whatever the page direction */}
+                <div className="td-viewport" dir="ltr" ref={viewportRef}>
+                  <div
+                    className="td-sizer"
+                    style={naturalSize.width > 0 ? {
+                        width: stageWidth * zoomLevel,
+                        height: (naturalSize.height + bleed.top + bleed.bottom) * zoomLevel
+                    } : undefined}
+                  >
                     {/* Theater Canvas */}
                     <div
                         ref={canvasRef}
-                        className={`theater-canvas ${currentTool === TOOLS.LABEL ? 'label-mode' : ''} ${draggingLabel ? 'dragging-label' : ''}`}
-                        style={{ transform: `scale(${zoomLevel})` }}
-                        onClick={handleCanvasClick}
-                        onMouseUp={() => {
-                            setDraggingLabel(null);
-                            setResizingLabel(null);
+                        className={`theater-canvas td-canvas ${currentTool === TOOLS.LABEL ? 'label-mode' : ''} ${draggingLabel ? 'dragging-label' : ''}`}
+                        style={{
+                            left: bleed.x * zoomLevel,
+                            top: bleed.top * zoomLevel,
+                            transform: `scale(${zoomLevel})`
                         }}
+                        onClick={handleCanvasClick}
                     >
                         {/* Stage at top */}
                         {layout.stage.position === 'top' && (
@@ -1440,22 +1516,25 @@ const TheaterDesigner = ({
                                         initial={{ scale: 0 }}
                                         animate={{ scale: draggingLabel === label.id ? 1.05 : 1 }}
                                         whileHover={{ scale: draggingLabel ? 1 : 1.05 }}
-                                        onMouseDown={(e) => {
+                                        onPointerDown={(e) => {
+                                            if (!e.isPrimary || e.button !== 0) return;
                                             // Normal editing mode
                                             if (!isCategoryMode && !isPreviewMode) {
-                                                if (e.button === 0 && currentTool !== TOOLS.REMOVE) {
+                                                if (currentTool !== TOOLS.REMOVE) {
                                                     e.stopPropagation();
                                                     e.preventDefault();
                                                     if (!draggingLabel) saveToHistory();
                                                     wasDragging.current = false;
+                                                    activePointerId.current = e.pointerId;
                                                     setDraggingLabel(label.id);
                                                 }
                                             }
                                             // Handle interaction mode (even in category/preview mode)
-                                            else if (allowLabelDragging && e.button === 0) {
+                                            else if (allowLabelDragging) {
                                                 e.stopPropagation();
                                                 e.preventDefault();
                                                 wasDragging.current = false;
+                                                activePointerId.current = e.pointerId;
                                                 setDraggingLabel(label.id);
                                             }
                                         }}
@@ -1474,18 +1553,24 @@ const TheaterDesigner = ({
                                             <>
                                                 <div
                                                     className="label-resize-handle label-resize-width"
-                                                    onMouseDown={(e) => {
+                                                    onPointerDown={(e) => {
+                                                        if (!e.isPrimary || e.button !== 0) return;
                                                         e.stopPropagation();
+                                                        e.preventDefault();
                                                         if (!isPreviewMode) saveToHistory();
+                                                        activePointerId.current = e.pointerId;
                                                         setResizingLabel({ id: label.id, type: 'width' });
                                                     }}
                                                     title="Resize Width"
                                                 />
                                                 <div
                                                     className="label-resize-handle label-resize-height"
-                                                    onMouseDown={(e) => {
+                                                    onPointerDown={(e) => {
+                                                        if (!e.isPrimary || e.button !== 0) return;
                                                         e.stopPropagation();
+                                                        e.preventDefault();
                                                         if (!isPreviewMode) saveToHistory();
+                                                        activePointerId.current = e.pointerId;
                                                         setResizingLabel({ id: label.id, type: 'height' });
                                                     }}
                                                     title="Resize Height"
@@ -1503,6 +1588,7 @@ const TheaterDesigner = ({
                             })}
                         </div>
                     </div>
+                  </div>
                 </div>
 
                 {/* Label Modal */}

@@ -1,20 +1,21 @@
 "use client";
 import React, { useState, useEffect, useRef } from 'react';
+import { useTicketScanner, type ScanSection } from '../useTicketScanner';
 import { useParams, useRouter } from 'next/navigation';
 import api from '@/services/api';
 import { ProtectedRoute } from '@/auth/ProtectedRoute';
 import {
     FiArrowLeft, FiCamera, FiCheckCircle, FiXCircle,
     FiUser, FiPhone, FiMail, FiGrid, FiAlertTriangle,
-    FiRefreshCw
+    FiRefreshCw, FiLoader
 } from 'react-icons/fi';
-import { toast } from 'react-toastify';
 import '../scanner.css';
 
 interface ScanResult {
     ticket: any;
-    userEmail: string;
-    userPhone: string;
+    // Omitted by the server for scanner accounts
+    userEmail?: string;
+    userPhone?: string;
     userName: string;
     seatRow: string;
     seatNumber: number;
@@ -33,6 +34,11 @@ interface ScanResult {
     endTime: string;
 }
 
+const scannerQrbox = (viewfinderWidth: number, viewfinderHeight: number) => {
+    const qrboxSize = Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.7);
+    return { width: qrboxSize, height: qrboxSize };
+};
+
 interface ScanStats {
     total: number;
     scanned: number;
@@ -44,27 +50,28 @@ const ScannerEventPage = () => {
     const params = useParams();
     const eventId = params.eventId as string;
     const router = useRouter();
-    const [isScanning, setIsScanning] = useState(false);
-    const [scanSection, setScanSection] = useState<'main' | 'balcony'>('main');
-    const [scanResult, setScanResult] = useState<ScanResult | null>(null);
-    const [scanError, setScanError] = useState<string | null>(null);
+    const [scanSection, setScanSection] = useState<ScanSection>('main');
     const [stats, setStats] = useState<ScanStats | null>(null);
     const [eventTitle, setEventTitle] = useState('');
     const [scanHistory, setScanHistory] = useState<ScanResult[]>([]);
-    const scannerRef = useRef<any>(null);
-    const scannerContainerRef = useRef<HTMLDivElement>(null);
-    const isProcessingRef = useRef(false);
+    const {
+        isScanning, isVerifying, scanResult, scanError, canRetry,
+        startScanner, stopScanner, retryScan, resetScan,
+    } = useTicketScanner<ScanResult>({
+        elementId: 'scanner-qr-element',
+        eventId,
+        section: scanSection,
+        qrbox: scannerQrbox,
+        onResult: (result) => {
+            setScanHistory(prev => [result, ...prev.slice(0, 19)]); // Keep last 20
+            fetchStats();
+        },
+    });
 
     useEffect(() => {
         fetchStats();
         fetchEventInfo();
     }, [eventId]);
-
-    useEffect(() => {
-        return () => {
-            stopScanner();
-        };
-    }, []);
 
     const fetchStats = async () => {
         try {
@@ -83,93 +90,6 @@ const ScannerEventPage = () => {
         } catch (err) {
             console.error('Error fetching event:', err);
         }
-    };
-
-    const startScanner = async () => {
-        setScanResult(null);
-        setScanError(null);
-        setIsScanning(true);
-
-        try {
-            const { Html5Qrcode } = await import('html5-qrcode');
-            await new Promise(resolve => setTimeout(resolve, 100));
-
-            const scannerId = 'scanner-qr-element';
-            const element = document.getElementById(scannerId);
-            if (!element) {
-                throw new Error('Scanner element not found');
-            }
-
-            const scanner = new Html5Qrcode(scannerId);
-            scannerRef.current = scanner;
-
-            await scanner.start(
-                { facingMode: 'environment' },
-                {
-                    fps: 10,
-                    qrbox: (viewfinderWidth, viewfinderHeight) => {
-                        const minEdgeSize = Math.min(viewfinderWidth, viewfinderHeight);
-                        const qrboxSize = Math.floor(minEdgeSize * 0.7);
-                        return { width: qrboxSize, height: qrboxSize };
-                    },
-                },
-                async (decodedText) => {
-                    if (isProcessingRef.current) return;
-                    isProcessingRef.current = true;
-                    stopScanner();
-                    await handleScan(decodedText);
-                },
-                () => { },
-            );
-        } catch (err: any) {
-            console.error('Scanner error:', err);
-            setScanError(err?.message || 'Failed to start camera. Please allow camera access.');
-            setIsScanning(false);
-        }
-    };
-
-    const stopScanner = async () => {
-        try {
-            if (scannerRef.current) {
-                const state = scannerRef.current.getState();
-                if (state === 2) {
-                    await scannerRef.current.stop();
-                }
-                scannerRef.current.clear();
-                scannerRef.current = null;
-            }
-        } catch (err) {
-            console.error('Error stopping scanner:', err);
-        }
-        setIsScanning(false);
-    };
-
-    const handleScan = async (qrData: string) => {
-        try {
-            const res = await api.post('/tickets/scan', { qrData, eventId, section: scanSection }, {
-                validateStatus: (status) => status === 201 || status === 409,
-            });
-            const result: ScanResult = res.data;
-            setScanResult(result);
-            setScanHistory(prev => [result, ...prev.slice(0, 19)]);
-            fetchStats();
-
-            if (result.isFree) {
-                toast.success('Valid ticket! Seat is free.');
-            } else {
-                toast.warning('This ticket was already scanned!');
-            }
-        } catch (err: any) {
-            const msg = err.response?.data?.message || 'Failed to verify QR code';
-            setScanError(msg);
-            toast.error(msg);
-        }
-    };
-
-    const resetScan = () => {
-        setScanResult(null);
-        setScanError(null);
-        isProcessingRef.current = false;
     };
 
     return (
@@ -212,12 +132,12 @@ const ScannerEventPage = () => {
                     )}
 
                     <div className="scan-section-picker" role="group" aria-label="Scanning entrance">
-                        <button type="button" aria-pressed={scanSection === 'main'} disabled={isScanning} onClick={() => { setScanSection('main'); resetScan(); }}>Main Floor</button>
-                        <button type="button" aria-pressed={scanSection === 'balcony'} disabled={isScanning} onClick={() => { setScanSection('balcony'); resetScan(); }}>Balcony</button>
+                        <button type="button" aria-pressed={scanSection === 'main'} disabled={isScanning || isVerifying} onClick={() => { setScanSection('main'); resetScan(); }}>Main Floor</button>
+                        <button type="button" aria-pressed={scanSection === 'balcony'} disabled={isScanning || isVerifying} onClick={() => { setScanSection('balcony'); resetScan(); }}>Balcony</button>
                     </div>
                     <div className="scanner-body">
                         <div className="scanner-area">
-                            {!isScanning && !scanResult && !scanError && (
+                            {!isScanning && !isVerifying && !scanResult && !scanError && (
                                 <button
                                     className="start-scan-btn"
                                     onClick={startScanner}
@@ -230,7 +150,7 @@ const ScannerEventPage = () => {
 
                             {isScanning && (
                                 <div className="scanner-active">
-                                    <div id="scanner-qr-element" ref={scannerContainerRef}></div>
+                                    <div id="scanner-qr-element"></div>
                                     <button
                                         className="stop-scan-btn"
                                         onClick={stopScanner}
@@ -240,16 +160,29 @@ const ScannerEventPage = () => {
                                 </div>
                             )}
 
-                            {scanError && !scanResult && (
+                            {isVerifying && (
+                                <div className="scan-verifying" role="status">
+                                    <FiLoader size={48} className="scan-verifying-icon" />
+                                    <h3>Verifying ticket...</h3>
+                                    <p>Waiting for the server. Keep this page open.</p>
+                                </div>
+                            )}
+
+                            {scanError && !scanResult && !isVerifying && (
                                 <div className="scan-error">
                                     <FiAlertTriangle size={48} />
                                     <h3>Scan Error</h3>
                                     <p>{scanError}</p>
+                                    {canRetry && (
+                                        <button className="retry-scan-btn" onClick={retryScan}>
+                                            <FiRefreshCw /> Retry this ticket
+                                        </button>
+                                    )}
                                     <button
                                         className="retry-scan-btn"
                                         onClick={() => { resetScan(); startScanner(); }}
                                     >
-                                        <FiRefreshCw /> Try Again
+                                        {canRetry ? <><FiCamera /> Scan another ticket</> : <><FiRefreshCw /> Try Again</>}
                                     </button>
                                 </div>
                             )}
@@ -359,14 +292,18 @@ const ScannerEventPage = () => {
                                                     <span className="field-label"><FiUser size={12} /> Name</span>
                                                     <span className="field-value">{scanResult.userName}</span>
                                                 </div>
-                                                <div className="result-field">
-                                                    <span className="field-label"><FiMail size={12} /> Email</span>
-                                                    <span className="field-value">{scanResult.userEmail}</span>
-                                                </div>
-                                                <div className="result-field">
-                                                    <span className="field-label"><FiPhone size={12} /> Phone</span>
-                                                    <span className="field-value">{scanResult.userPhone}</span>
-                                                </div>
+                                                {scanResult.userEmail && (
+                                                    <div className="result-field">
+                                                        <span className="field-label"><FiMail size={12} /> Email</span>
+                                                        <span className="field-value">{scanResult.userEmail}</span>
+                                                    </div>
+                                                )}
+                                                {scanResult.userPhone && (
+                                                    <div className="result-field">
+                                                        <span className="field-label"><FiPhone size={12} /> Phone</span>
+                                                        <span className="field-value">{scanResult.userPhone}</span>
+                                                    </div>
+                                                )}
                                             </div>
                                         </div>
                                     </div>

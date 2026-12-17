@@ -11,6 +11,7 @@ import {
 import api from '@/services/api';
 import { toast } from 'react-toastify';
 import '@/components/AdminComponent/AdminUsersPage.css';
+import { compressImageFile, MAX_SOURCE_BYTES } from './compressImage';
 
 const ROLES = [
     { value: 'Organizer', label: 'Organizer', icon: FiStar, color: '#f59e0b' },
@@ -33,6 +34,7 @@ const CreateUserPage = () => {
         instapayQR: ''
     });
     const [loading, setLoading] = useState(false);
+    const [processingQR, setProcessingQR] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [qrPreview, setQrPreview] = useState<string | null>(null);
     const [showPassword, setShowPassword] = useState(false);
@@ -57,24 +59,32 @@ const CreateUserPage = () => {
         if (formData.role !== role) setQrPreview(null);
     };
 
-    const handleQRUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
+    const handleQRUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const input = e.target;
+        const file = input.files?.[0];
         if (!file) return;
         if (!file.type.startsWith('image/')) {
             setError('Please upload a valid image file');
+            input.value = '';
             return;
         }
-        if (file.size > 5 * 1024 * 1024) {
-            setError('Image must be smaller than 5MB');
+        if (file.size > MAX_SOURCE_BYTES) {
+            setError('Image must be smaller than 25MB');
+            input.value = '';
             return;
         }
-        const reader = new FileReader();
-        reader.onloadend = () => {
-            const base64 = reader.result as string;
+        try {
+            setProcessingQR(true);
+            setError(null);
+            const base64 = await compressImageFile(file);
             setQrPreview(base64);
             setFormData(prev => ({ ...prev, instapayQR: base64 }));
-        };
-        reader.readAsDataURL(file);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not read this image');
+            input.value = '';
+        } finally {
+            setProcessingQR(false);
+        }
     };
 
     const handleRemoveQR = () => {
@@ -85,6 +95,7 @@ const CreateUserPage = () => {
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (processingQR) return;
         setError(null);
 
         // Validation
@@ -477,8 +488,8 @@ const CreateUserPage = () => {
                                         }}
                                     >
                                         <FiUpload size={28} style={{ marginBottom: '0.5rem', opacity: 0.6 }} />
-                                        <p style={{ margin: 0, fontSize: '0.9rem' }}>Click to upload QR image</p>
-                                        <p style={{ margin: '0.25rem 0 0', fontSize: '0.75rem', opacity: 0.6 }}>PNG, JPG up to 5MB</p>
+                                        <p style={{ margin: 0, fontSize: '0.9rem' }}>{processingQR ? 'Preparing image...' : 'Click to upload QR image'}</p>
+                                        <p style={{ margin: '0.25rem 0 0', fontSize: '0.75rem', opacity: 0.6 }}>PNG, JPG, WebP (large photos are resized automatically)</p>
                                     </motion.div>
                                 )}
                                 <input
@@ -600,7 +611,7 @@ const CreateUserPage = () => {
                     {/* Submit Button */}
                     <motion.button
                         type="submit"
-                        disabled={loading}
+                        disabled={loading || processingQR}
                         whileHover={{ scale: loading ? 1 : 1.02 }}
                         whileTap={{ scale: loading ? 1 : 0.98 }}
                         style={{

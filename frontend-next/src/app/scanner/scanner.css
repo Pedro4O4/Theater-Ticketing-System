@@ -661,3 +661,37 @@
 }
 
 .scan-section-picker button:disabled { cursor: not-allowed; opacity: 0.7; }
+
+/* Shown while a scanned ticket is waiting for the server's answer */
+.scan-verifying {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-height: 240px;
+    padding: 32px 20px;
+    text-align: center;
+    color: #c4b5fd;
+}
+
+.scan-verifying h3 {
+    margin: 0;
+    color: #f8fafc;
+}
+
+.scan-verifying p {
+    margin: 0;
+    color: #94a3b8;
+    font-size: 0.9rem;
+}
+
+.scan-verifying-icon {
+    animation: scan-verifying-spin 1s linear infinite;
+}
+
+@keyframes scan-verifying-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}

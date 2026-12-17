@@ -3,6 +3,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import api from '@/services/api';
+import { handleOtpPaste } from '@/utils/otpPaste';
 import { toast } from 'react-toastify';
 import { FiEye, FiEyeOff } from 'react-icons/fi';
 import PasswordStrengthIndicator from '@/components/shared/PasswordStrengthIndicator';
@@ -90,7 +91,7 @@ const ForgotPasswordForm = () => {
                         <div className="otp-form-container">
                             <div className="inp">
                                 {[0, 1, 2, 3, 4, 5].map((i) => (
-                                    <input key={i} type="text" className="input" maxLength={1} value={otpDigits[i]} onChange={(e) => handleOtpChange(i, e.target.value)} onKeyDown={(e) => handleKeyDown(i, e)} ref={(el) => { inputRefs.current[i] = el; }} />
+                                    <input key={i} type="text" className="input" maxLength={1} value={otpDigits[i]} onChange={(e) => handleOtpChange(i, e.target.value)} onPaste={(e) => handleOtpPaste(e, setOtpDigits)} onKeyDown={(e) => handleKeyDown(i, e)} ref={(el) => { inputRefs.current[i] = el; }} />
                                 ))}
                             </div>
                         </div>

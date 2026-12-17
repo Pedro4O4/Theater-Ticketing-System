@@ -19,6 +19,8 @@ interface RequestCancellationModalProps {
     onClose: () => void;
     onConfirm: (seatKeys: string[], cancelAll: boolean, reason: string) => void;
     seats: Seat[];
+    /** General-admission booking: there are no seats to pick, the request covers the whole booking. */
+    wholeBooking?: boolean;
     isLoading?: boolean;
     isRTL?: boolean;
 }
@@ -28,6 +30,7 @@ const RequestCancellationModal: React.FC<RequestCancellationModalProps> = ({
     onClose,
     onConfirm,
     seats,
+    wholeBooking = false,
     isLoading = false,
     isRTL = false,
 }) => {
@@ -61,6 +64,10 @@ const RequestCancellationModal: React.FC<RequestCancellationModalProps> = ({
     };
 
     const handleConfirm = () => {
+        if (wholeBooking) {
+            onConfirm([], true, reason);
+            return;
+        }
         const isAll = selectedSeatKeys.size === seats.length;
         onConfirm(Array.from(selectedSeatKeys), isAll, reason);
     };
@@ -90,9 +97,10 @@ const RequestCancellationModal: React.FC<RequestCancellationModalProps> = ({
                     </div>
 
                     <p className="csm-subtitle">
-                        {t('modal.cancelSeats.descConfirmed')}
+                        {wholeBooking ? t('modal.requestCancel.descWholeBooking') : t('modal.cancelSeats.descConfirmed')}
                     </p>
 
+                    {!wholeBooking && (<>
                     <div className="csm-select-all" onClick={toggleSelectAll}>
                         {selectAll ? (
                             <FiCheckSquare size={20} className="csm-check-icon checked" />
@@ -134,6 +142,7 @@ const RequestCancellationModal: React.FC<RequestCancellationModalProps> = ({
                             );
                         })}
                     </div>
+                    </>)}
 
                     <div className="csm-reason-field">
                         <label htmlFor="cancel-reason">{t('modal.requestCancel.reason')}</label>
@@ -161,7 +170,7 @@ const RequestCancellationModal: React.FC<RequestCancellationModalProps> = ({
                         <button
                             className="csm-confirm-btn"
                             onClick={handleConfirm}
-                            disabled={selectedSeatKeys.size === 0 || isLoading}
+                            disabled={(!wholeBooking && selectedSeatKeys.size === 0) || isLoading}
                             style={{
                                 background: 'linear-gradient(135deg, #f59e0b, #d97706)',
                                 boxShadow: '0 4px 15px rgba(245, 158, 11, 0.3)',

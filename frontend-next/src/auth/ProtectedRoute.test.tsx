@@ -6,7 +6,13 @@ const mocks = vi.hoisted(() => ({
     auth: {
         user: null as { role: 'System Admin' | 'Organizer' | 'Standard User' | 'Scanner' } | null,
         loading: false,
+        sessionError: false,
+        retrySession: vi.fn(),
     },
+}));
+
+vi.mock('@/contexts/LanguageContext', () => ({
+    useLanguage: () => ({ t: (key: string) => key }),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -28,6 +34,18 @@ describe('ProtectedRoute', () => {
         mocks.replace.mockReset();
         mocks.auth.user = null;
         mocks.auth.loading = false;
+        mocks.auth.sessionError = false;
+        mocks.auth.retrySession.mockReset();
+    });
+
+    it('offers a retry instead of redirecting when the session could not be checked', async () => {
+        mocks.auth.sessionError = true;
+        render(<ProtectedRoute><div>Private</div></ProtectedRoute>);
+
+        expect(screen.queryByText('Private')).not.toBeInTheDocument();
+        screen.getByRole('button', { name: 'session.unavailable.retry' }).click();
+        expect(mocks.auth.retrySession).toHaveBeenCalledTimes(1);
+        expect(mocks.replace).not.toHaveBeenCalled();
     });
 
     it('redirects anonymous users to login without rendering protected content', async () => {

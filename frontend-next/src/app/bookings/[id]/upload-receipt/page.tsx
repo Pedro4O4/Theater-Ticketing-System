@@ -7,6 +7,7 @@ import { FiUploadCloud, FiX, FiCheckCircle, FiAlertCircle, FiImage, FiArrowLeft 
 import api from '@/services/api';
 import { toast } from 'react-toastify';
 import { useLanguage } from '@/contexts/LanguageContext';
+import { compressImageFile, ImageTooLargeError, RECEIPT_COMPRESSION } from '@/utils/imageCompression';
 import '@/components/RegisterForm.css'; // For the generic auth layout
 import '@/components/Booking component/UploadReceiptModal.css'; // For the upload specific parts
 import './UploadReceiptPage.css';
@@ -22,46 +23,6 @@ const UploadReceiptPage = () => {
     const [isUploading, setIsUploading] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
-    /**
-     * Compress image using canvas to reduce base64 payload size.
-     * Resizes to max 1200px on the longest side and uses JPEG at 0.7 quality.
-     */
-    const compressImage = (file: File, maxDimension = 1200, quality = 0.7): Promise<string> => {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = (e) => {
-                const img = new Image();
-                img.onload = () => {
-                    const canvas = document.createElement('canvas');
-                    let { width, height } = img;
-
-                    // Scale down if needed
-                    if (width > maxDimension || height > maxDimension) {
-                        if (width > height) {
-                            height = Math.round((height * maxDimension) / width);
-                            width = maxDimension;
-                        } else {
-                            width = Math.round((width * maxDimension) / height);
-                            height = maxDimension;
-                        }
-                    }
-
-                    canvas.width = width;
-                    canvas.height = height;
-                    const ctx = canvas.getContext('2d')!;
-                    ctx.drawImage(img, 0, 0, width, height);
-
-                    const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-                    resolve(compressedDataUrl);
-                };
-                img.onerror = () => reject(new Error('Failed to load image'));
-                img.src = e.target?.result as string;
-            };
-            reader.onerror = () => reject(new Error('Failed to read file'));
-            reader.readAsDataURL(file);
-        });
-    };
-
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files[0]) {
             const selectedFile = e.target.files[0];
@@ -69,11 +30,6 @@ const UploadReceiptPage = () => {
             // Basic validation
             if (!selectedFile.type.startsWith('image/')) {
                 toast.error(t('receipt.error_invalid_type') || 'Please select an image file');
-                return;
-            }
-
-            if (selectedFile.size > 5 * 1024 * 1024) { // 5MB limit
-                toast.error(t('receipt.error_too_large') || 'Image size should be less than 5MB');
                 return;
             }
 
@@ -99,7 +55,7 @@ const UploadReceiptPage = () => {
             setIsUploading(true);
 
             // Compress image before uploading to avoid 413 Payload Too Large
-            const compressedBase64 = await compressImage(file);
+            const compressedBase64 = await compressImageFile(file, RECEIPT_COMPRESSION);
 
             const response = await api.post(`/booking/${bookingId}/receipt`, {
                 receiptBase64: compressedBase64
@@ -115,7 +71,9 @@ const UploadReceiptPage = () => {
             }
         } catch (error: any) {
             console.error('Error uploading receipt:', error);
-            toast.error(error.response?.data?.message || 'Something went wrong while uploading');
+            toast.error(error instanceof ImageTooLargeError
+                ? t('receipt.error_too_large')
+                : error.response?.data?.message || t('receipt.error'));
         } finally {
             setIsUploading(false);
         }

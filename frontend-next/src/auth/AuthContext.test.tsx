@@ -24,9 +24,11 @@ const user = {
 };
 
 const Probe = () => {
-    const { user: currentUser, loading, authenticated, logout } = useAuth();
+    const { user: currentUser, loading, authenticated, logout, sessionError, retrySession } = useAuth();
     return (
         <>
+            <span data-testid="session-error">{String(sessionError)}</span>
+            <button onClick={retrySession}>Retry</button>
             <span data-testid="loading">{String(loading)}</span>
             <span data-testid="authenticated">{String(authenticated)}</span>
             <span data-testid="user">{currentUser?.email || 'none'}</span>
@@ -64,6 +66,43 @@ describe('AuthProvider integration', () => {
 
         await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('none'));
         expect(screen.getByTestId('authenticated')).toHaveTextContent('false');
+    });
+
+    it.each([
+        ['a network failure', new Error('Network Error')],
+        ['a server error', { response: { status: 503 } }],
+    ])('does not sign the user out on %s while checking the session', async (_name, failure) => {
+        apiMocks.get.mockRejectedValue(failure);
+
+        render(<AuthProvider><Probe /></AuthProvider>);
+
+        await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'));
+        expect(screen.getByTestId('session-error')).toHaveTextContent('true');
+        expect(apiMocks.clearStoredAuth).not.toHaveBeenCalled();
+    });
+
+    it.each([401, 403])('clears the session when the profile request returns %i', async (status) => {
+        apiMocks.get.mockRejectedValue({ response: { status } });
+
+        render(<AuthProvider><Probe /></AuthProvider>);
+
+        await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'));
+        expect(screen.getByTestId('session-error')).toHaveTextContent('false');
+        expect(apiMocks.clearStoredAuth).toHaveBeenCalled();
+    });
+
+    it('restores the session when a retry succeeds', async () => {
+        apiMocks.get
+            .mockRejectedValueOnce(new Error('Network Error'))
+            .mockResolvedValue({ data: { success: true, data: user } });
+        const actor = userEvent.setup();
+
+        render(<AuthProvider><Probe /></AuthProvider>);
+        await waitFor(() => expect(screen.getByTestId('session-error')).toHaveTextContent('true'));
+        await actor.click(screen.getByRole('button', { name: 'Retry' }));
+
+        expect(await screen.findByText(user.email)).toBeInTheDocument();
+        expect(screen.getByTestId('session-error')).toHaveTextContent('false');
     });
 
     it('keeps the session visible when server logout is unavailable', async () => {

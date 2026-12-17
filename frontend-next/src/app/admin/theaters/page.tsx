@@ -7,6 +7,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { FiPlus, FiEdit2, FiTrash2, FiGrid, FiEye, FiUsers, FiLayers, FiSearch, FiX, FiChevronRight } from 'react-icons/fi';
 import { ProtectedRoute } from '@/auth/ProtectedRoute';
 import { Theater } from '@/types/theater';
+import { effectiveRowLabels } from '@/components/Theater/theaterGeometry';
+import { createSeatKey } from '@/utils/seatKey';
 import '@/components/AdminComponent/TheaterListPage.css';
 
 const TheaterListPage = () => {
@@ -72,17 +74,21 @@ const TheaterListPage = () => {
                             <div className="theater-card-preview">
                                 <div className="mini-layout">
                                     <div className="mini-stage">STAGE</div>
-                                    <div className="mini-grid" style={{
+                                    <div className="mini-grid" dir="ltr" style={{
                                         gridTemplateRows: `repeat(${theater.layout?.mainFloor?.rows || 0}, 1fr)`,
                                         gridTemplateColumns: `repeat(${theater.layout?.mainFloor?.seatsPerRow || 0}, 1fr)`
                                     }}>
                                         {Array.from({ length: (theater.layout?.mainFloor?.rows || 0) * (theater.layout?.mainFloor?.seatsPerRow || 0) }).map((_, i) => {
-                                            const rowIdx = Math.floor(i / (theater.layout?.mainFloor?.seatsPerRow || 1));
-                                            const seatIdx = i % (theater.layout?.mainFloor?.seatsPerRow || 1);
-                                            const row = String.fromCharCode(65 + rowIdx);
-                                            const seatNum = seatIdx + 1;
-                                            const seatKey = `${row}${seatNum}`;
-                                            const isRemoved = theater.layout?.removedSeats?.includes(seatKey);
+                                            const floor = theater.layout.mainFloor;
+                                            const rowLabels = effectiveRowLabels(floor);
+                                            const orderedLabels = theater.layout.stage?.position === 'bottom'
+                                                ? [...rowLabels].reverse()
+                                                : rowLabels;
+                                            const rowIdx = Math.floor(i / (floor.seatsPerRow || 1));
+                                            const seatIdx = i % (floor.seatsPerRow || 1);
+                                            const seatKey = createSeatKey('main', orderedLabels[rowIdx], seatIdx + 1);
+                                            const isRemoved = theater.layout.removedSeats?.includes(seatKey)
+                                                || theater.layout.disabledSeats?.includes(seatKey);
 
                                             return (
                                                 <div

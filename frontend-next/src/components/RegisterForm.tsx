@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { FiEye, FiEyeOff } from "react-icons/fi";
 import api from "@/services/api";
+import { handleOtpPaste } from "@/utils/otpPaste";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { toast } from "react-toastify";
 import PasswordStrengthIndicator from '@/components/shared/PasswordStrengthIndicator';
@@ -113,7 +114,8 @@ export default function RegisterForm() {
         try {
             await api.post("/auth/verify-registration", {
                 email: form.email.toLowerCase(),
-                otp: otpString
+                otp: otpString,
+                password: form.password
             });
 
             // Auto-login after verification
@@ -343,6 +345,7 @@ export default function RegisterForm() {
                                             maxLength={1}
                                             value={digit}
                                             onChange={(e) => handleOtpChange(e, index)}
+                                            onPaste={(e) => handleOtpPaste(e, setOtp)}
                                             autoFocus={index === 0}
                                             inputMode="numeric"
                                             pattern="[0-9]*"

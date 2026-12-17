@@ -17,7 +17,7 @@ import SeatSelector from '@/components/Booking component/SeatSelector';
 import { useLanguage } from '@/contexts/LanguageContext';
 
 const EventDetailsPage = () => {
-    const { t } = useLanguage();
+    const { t, isRTL } = useLanguage();
     const params = useParams();
     const id = params.id as string;
     const router = useRouter();
@@ -174,7 +174,7 @@ const EventDetailsPage = () => {
                 <div className="booking-bg-effect"></div>
                 <div className="theater-fullpage-container">
                     {/* Compact Header Bar - Same as booking page */}
-                    <motion.div className="theater-header-bar" initial={{ y: -30, opacity: 0 }} animate={{ y: 0, opacity: 1 }}>
+                    <motion.div className="theater-header-bar has-mobile-actions" initial={{ y: -30, opacity: 0 }} animate={{ y: 0, opacity: 1 }}>
                         <motion.button className="back-btn-compact" onClick={() => router.push('/events')} whileHover={{ x: -3 }}>
                             <FiArrowLeft size={18} /><span>Back</span>
                         </motion.button>
@@ -245,7 +245,7 @@ const EventDetailsPage = () => {
 
                     {/* Full Page Seat Selector - Same as booking page */}
                     <div className="theater-seat-area">
-                        <SeatSelector eventId={event._id} readOnly={true} />
+                        <SeatSelector eventId={event._id} readOnly={true} isRTL={isRTL} />
                     </div>
                 </div>
 
