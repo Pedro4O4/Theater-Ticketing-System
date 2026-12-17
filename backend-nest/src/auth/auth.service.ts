@@ -12,7 +12,8 @@ import { PendingRegistration, PendingRegistrationDocument } from './schemas/pend
 import * as bcrypt from 'bcryptjs';
 import { UserDocument, UserRole } from '../users/schemas/user.schema';
 import { LoginDto, NewPasswordDto, RegisterDto, ResetPasswordDto } from './auth.dto';
-import { canIssueOtp, newOtp, otpMatches, unusedOtp } from './otp';
+import { canIssueOtp, newOtp, otpLifetimeMs, otpMatches, otpResendMs, unusedOtp } from './otp';
+import { OtpLimit, OtpLimitDocument, OtpLimitPurpose, clearOtpFailures, takeOtpAllowance } from './otp-limits';
 
 @Injectable()
 export class AuthService {
@@ -23,7 +24,13 @@ export class AuthService {
         @InjectModel(PendingRegistration.name)
         private pendingModel: Model<PendingRegistrationDocument>,
         private config: ConfigService,
+        @InjectModel(OtpLimit.name)
+        private otpLimitModel: Model<OtpLimitDocument>,
     ) { }
+
+    private allowOtp(kind: 'issues' | 'failures', purpose: OtpLimitPurpose, email: string) {
+        return takeOtpAllowance(this.otpLimitModel, this.otpKey, kind, purpose, email);
+    }
 
     private get otpKey() {
         return this.config.getOrThrow<string>('JWT_SECRET');
@@ -42,6 +49,11 @@ export class AuthService {
             throw new ConflictException('User already exists');
         }
 
+        const tooMany = () => new HttpException('Wait before requesting another code', HttpStatus.TOO_MANY_REQUESTS);
+        const coolingDown = await this.pendingModel.exists({ email, $nor: [canIssueOtp()] });
+        if (coolingDown) throw tooMany();
+        if (!(await this.allowOtp('issues', 'register', email))) throw tooMany();
+
         const challenge = newOtp(this.otpKey, ['register', email]);
         const now = new Date();
         try {
@@ -52,22 +64,27 @@ export class AuthService {
                 { upsert: true, timestamps: false, overwriteImmutable: true },
             );
         } catch (error) {
-            if ((error as { code?: number }).code === 11000) {
-                throw new HttpException('Wait before requesting another code', HttpStatus.TOO_MANY_REQUESTS);
-            }
+            if ((error as { code?: number }).code === 11000) throw tooMany();
             throw error;
         }
         await this.mailService.sendVerificationOTP(email, challenge.code);
         return { message: 'Registration initiated. Please verify your email with the OTP sent.' };
     }
 
-    async verifyRegistration(inputEmail: string, otp: string) {
+    async verifyRegistration(inputEmail: string, otp: string, password: string) {
         const email = inputEmail.toLowerCase();
+        const invalid = () => new BadRequestException(
+            'Invalid or expired OTP, or the password does not match this registration',
+        );
+        if (!(await this.allowOtp('failures', 'register', email))) throw invalid();
+
         const pending = await this.pendingModel.findOne({ email }).exec();
-        const invalid = () => new BadRequestException('Invalid or expired OTP');
         if (pending) {
             const filter = { _id: pending._id, ...unusedOtp(pending.otp) };
-            if (!otpMatches(this.otpKey, ['register', email], pending.otp, otp)) {
+            // The code proves access to the mailbox; the password ties it to this registration.
+            const codeMatches = otpMatches(this.otpKey, ['register', email], pending.otp, otp);
+            const passwordMatches = await bcrypt.compare(password, pending.password);
+            if (!codeMatches || !passwordMatches) {
                 await this.pendingModel.updateOne(filter, { $inc: { otpAttempts: 1 } });
                 throw invalid();
             }
@@ -80,8 +97,10 @@ export class AuthService {
         } else {
             const user = await this.usersService.findOneByEmail(email);
             if (!user || user.requiresPasswordChange || user.isVerified) throw invalid();
-            await this.consumeUserOtp(user, 'verification', otp, { isVerified: true });
+            const passwordMatches = await bcrypt.compare(password, user.password);
+            await this.consumeUserOtp(user, 'verification', otp, { isVerified: true }, false, '', passwordMatches);
         }
+        await clearOtpFailures(this.otpLimitModel, this.otpKey, 'register', email);
         return { message: 'Registration completed successfully' };
     }
 
@@ -123,9 +142,14 @@ export class AuthService {
     }
 
     async resetPassword({ email, otp, newPassword }: ResetPasswordDto) {
+        // Counted before the account lookup, so unknown addresses behave the same way.
+        if (!(await this.allowOtp('failures', 'reset', email))) {
+            throw new BadRequestException('Invalid or expired OTP');
+        }
         const user = await this.usersService.findOneByEmail(email.toLowerCase());
         if (!user || user.requiresPasswordChange) throw new BadRequestException('Invalid or expired OTP');
         await this.consumeUserOtp(user, 'reset', otp, { password: await this.hashPassword(newPassword) }, true);
+        await clearOtpFailures(this.otpLimitModel, this.otpKey, 'reset', email);
         return { message: 'Password reset successfully' };
     }
 
@@ -155,6 +179,11 @@ export class AuthService {
         purpose: 'verification' | 'activation' | 'reset',
         password = '',
     ) {
+        if (purpose !== 'activation') {
+            // A request inside the resend window issues nothing and uses no allowance.
+            if (user.otpExpires && user.otpExpires.getTime() > Date.now() + otpLifetimeMs - otpResendMs) return false;
+            if (!(await this.allowOtp('issues', purpose === 'reset' ? 'reset' : 'register', user.email))) return false;
+        }
         const challenge = newOtp(this.otpKey, [purpose, String(user._id), user.email, password]);
         if (!(await this.usersService.issueOtp(user, purpose, challenge.fields))) return false;
         if (purpose === 'reset') {
@@ -172,9 +201,10 @@ export class AuthService {
         changes: Parameters<UsersService['checkOtp']>[3],
         revokeSessions = false,
         password = '',
+        credentialsMatch = true,
     ) {
         const context = [purpose, String(user._id), user.email, password];
-        const matches = otpMatches(this.otpKey, context, user.otp || '', code);
+        const matches = otpMatches(this.otpKey, context, user.otp || '', code) && credentialsMatch;
         const result = await this.usersService.checkOtp(user, purpose, matches, changes, revokeSessions);
         if (!result) throw new BadRequestException('Invalid or expired OTP');
         return result;
@@ -183,6 +213,7 @@ export class AuthService {
     private authResult(user: UserDocument, message: string) {
         const token = this.jwtService.sign({
             sub: user._id, role: user.role, tokenVersion: user.tokenVersion ?? 0,
+            loginAt: Math.floor(Date.now() / 1000),
         });
         return {
             message, token,

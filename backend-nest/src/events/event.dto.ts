@@ -7,6 +7,7 @@ import {
 class EventSeatDto {
   @IsString()
   @MaxLength(80)
+  @Matches(/^[^<>]*$/, { message: 'Row names cannot contain < or >' })
   row: string;
 
   @Type(() => Number)

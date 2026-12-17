@@ -37,6 +37,17 @@ vi.mock('@/components/Booking component/SeatSelector', () => ({
         >
             Select A1
         </button>
+        {[[1, 2], [2]].map(numbers => (
+            <button
+                key={numbers.join('-')}
+                onClick={() => onSeatsSelected?.(numbers.map(seatNumber => ({
+                    row: 'A', seatNumber, section: 'main',
+                    seatLabel: `A${seatNumber}`, seatType: 'standard', price: 100,
+                })), numbers.length * 100)}
+            >
+                {`Choose seats ${numbers.join(' and ')}`}
+            </button>
+        ))}
         </div>
     ),
 }));
@@ -216,5 +227,51 @@ describe('new booking page integration', () => {
             }],
         }));
         expect(mocks.push).toHaveBeenCalledWith('/bookings/booking-2/tickets');
+    });
+
+    it('holds seats as soon as they are selected, before the attendee step', async () => {
+        const actor = userEvent.setup();
+        mocks.event = { ...mocks.event, hasTheaterSeating: true };
+        mocks.post.mockResolvedValue({ data: { success: true, data: { holdId: 'hold-1', remainingMs: 600_000 } } });
+
+        render(<BookTicketPage />);
+
+        expect(await screen.findByText('Instant General Admission')).toBeInTheDocument();
+        await actor.click(screen.getByRole('button', { name: 'Choose seats 1 and 2' }));
+
+        await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/booking/hold-seats', {
+            eventId: 'event-1',
+            seats: [
+                { row: 'A', seatNumber: 1, section: 'main' },
+                { row: 'A', seatNumber: 2, section: 'main' },
+            ],
+        }));
+        expect(screen.queryByPlaceholderText('attendee.firstName.placeholder')).not.toBeInTheDocument();
+    });
+
+    it('keeps each attendee with their seat when another seat is removed', async () => {
+        const actor = userEvent.setup();
+        mocks.event = { ...mocks.event, hasTheaterSeating: true };
+        mocks.post.mockResolvedValue({ data: { success: true, data: { holdId: 'hold-1', remainingMs: 600_000 } } });
+
+        render(<BookTicketPage />);
+
+        expect(await screen.findByText('Instant General Admission')).toBeInTheDocument();
+        await actor.click(screen.getByRole('button', { name: 'Choose seats 1 and 2' }));
+        await actor.click(screen.getByRole('button', { name: /gen\.next/ }));
+
+        const names = await screen.findAllByPlaceholderText('attendee.firstName.placeholder');
+        expect(names).toHaveLength(2);
+        await actor.type(names[0], 'Mina');
+        await actor.type(names[1], 'Sara');
+
+        await actor.click(screen.getByRole('button', { name: /booking\.backToSeats/ }));
+        await actor.click(await screen.findByRole('button', { name: 'Choose seats 2' }));
+        await actor.click(screen.getByRole('button', { name: /gen\.next/ }));
+
+        const remaining = await screen.findAllByPlaceholderText('attendee.firstName.placeholder');
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0]).toHaveValue('Sara');
+        expect(mocks.delete).not.toHaveBeenCalled();
     });
 });

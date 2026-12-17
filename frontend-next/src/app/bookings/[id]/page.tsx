@@ -12,12 +12,16 @@ import { getImageUrl } from '@/utils/imageHelper';
 import SeatSelector from '@/components/Booking component/SeatSelector';
 import '@/components/Booking component/BookingTicketForm.css';
 import { toast } from 'react-toastify';
+import { useLanguage } from '@/contexts/LanguageContext';
+import { formatCountdown, secondsUntil, toClientDeadline } from '@/utils/countdown';
 
 const BookingDetailsPage = () => {
     const params = useParams();
     const id = params.id as string;
     const router = useRouter();
+    const { t, isRTL } = useLanguage();
     const [booking, setBooking] = useState<Booking | null>(null);
+    const [paymentDeadline, setPaymentDeadline] = useState<number | null>(null);
     const [event, setEvent] = useState<Event | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -26,28 +30,21 @@ const BookingDetailsPage = () => {
     const [timeLeft, setTimeLeft] = useState<string>('');
 
     useEffect(() => {
-        if (!booking?.pendingExpiresAt || booking.status !== 'pending') return;
+        if (paymentDeadline === null || booking?.status !== 'pending') return;
 
         const updateTimer = () => {
-            const now = new Date().getTime();
-            const expires = new Date(booking.pendingExpiresAt!).getTime();
-            const distance = expires - now;
-
-            if (distance < 0) {
+            if (paymentDeadline <= Date.now()) {
                 setTimeLeft('Expired');
                 setBooking(current => current ? { ...current, status: 'Cancelled' } : current);
                 return;
             }
-
-            const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
-            const seconds = Math.floor((distance % (1000 * 60)) / 1000);
-            setTimeLeft(`${minutes}:${seconds < 10 ? '0' : ''}${seconds}`);
+            setTimeLeft(formatCountdown(secondsUntil(paymentDeadline)));
         };
 
         updateTimer();
         const interval = setInterval(updateTimer, 1000);
         return () => clearInterval(interval);
-    }, [booking?.pendingExpiresAt, booking?.status]);
+    }, [paymentDeadline, booking?.status]);
 
     useEffect(() => {
         if (!id) return;
@@ -57,6 +54,7 @@ const BookingDetailsPage = () => {
                 const bResp = await api.get<any>(`/booking/${id}`);
                 const bData = bResp.data.success ? bResp.data.data : bResp.data;
                 setBooking(bData);
+                setPaymentDeadline(toClientDeadline(bData?.pendingRemainingMs, bData?.pendingExpiresAt));
 
                 // If eventId is an object (populated), use it, otherwise fetch
                 if (bData.eventId && typeof bData.eventId === 'object') {
@@ -108,6 +106,7 @@ const BookingDetailsPage = () => {
     const eventData = event || (booking.event as any) || {};
     const isCancelled = booking.status === 'Cancelled' || booking.status === 'canceled' || (booking.status as any) === 'cancelled';
     const isPending = booking.status === 'pending';
+    const isRejected = booking.status === 'rejected';
     const eventId = eventData._id || eventData.id || booking.eventId;
     const imageUrl = getImageUrl(eventData.image);
     const organizerInstapay = eventData.organizerId?.instapayNumber || null;
@@ -120,7 +119,7 @@ const BookingDetailsPage = () => {
                     <div className="booking-bg-effect"></div>
                     <div className="theater-fullpage-container">
                         {/* Compact Header Bar - Same style as booking page */}
-                        <motion.div className="theater-header-bar" initial={{ y: -30, opacity: 0 }} animate={{ y: 0, opacity: 1 }}>
+                        <motion.div className="theater-header-bar has-mobile-actions" initial={{ y: -30, opacity: 0 }} animate={{ y: 0, opacity: 1 }}>
                             <motion.button className="back-btn-compact" onClick={() => router.push('/bookings')} whileHover={{ x: -3 }}>
                                 <FiArrowRight style={{ transform: 'rotate(180deg)' }} /><span>Back</span>
                             </motion.button>
@@ -138,7 +137,7 @@ const BookingDetailsPage = () => {
                             </div>
                             <div className="booking-summary-compact">
                                 <span className={`booking-status ${booking.status?.toLowerCase()}`} style={{ padding: '6px 14px', borderRadius: '20px', fontSize: '0.85rem', fontWeight: 600 }}>
-                                    {isCancelled ? '❌ Cancelled' : isPending ? '⏳ Pending' : '✅ Confirmed'}
+                                    {isRejected ? `❌ ${t('status.rejected')}` : isCancelled ? '❌ Cancelled' : isPending ? '⏳ Pending' : '✅ Confirmed'}
                                 </span>
                                 {isPending && timeLeft && timeLeft !== 'Expired' && (
                                     <span style={{ color: '#f59e0b', fontSize: '0.85rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -154,7 +153,7 @@ const BookingDetailsPage = () => {
                                                 : { bg: 'rgba(139, 92, 246, 0.2)', text: '#a78bfa' };
                                         return (
                                             <span key={i} className="seats-count" style={{ background: chipColor.bg, color: chipColor.text }}>
-                                                {s.row}{s.seatNumber}
+                                                {s.seatLabel || `${s.row}${s.seatNumber}`}
                                             </span>
                                         );
                                     })}
@@ -221,6 +220,7 @@ const BookingDetailsPage = () => {
                             <SeatSelector
                                 eventId={eventId}
                                 readOnly={true}
+                                isRTL={isRTL}
                                 highlightedSeats={booking.selectedSeats?.map(s => ({
                                     row: s.row,
                                     seatNumber: s.seatNumber,
@@ -248,7 +248,7 @@ const BookingDetailsPage = () => {
                             </div>
                             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
                                 <span className={`booking-status ${booking.status?.toLowerCase()}`}>
-                                    {isCancelled ? 'Cancelled' : isPending ? 'Pending' : 'Confirmed'}
+                                    {isRejected ? t('status.rejected') : isCancelled ? 'Cancelled' : isPending ? 'Pending' : 'Confirmed'}
                                 </span>
                                 {isPending && timeLeft && timeLeft !== 'Expired' && (
                                     <span style={{ color: '#f59e0b', fontSize: '0.85rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>

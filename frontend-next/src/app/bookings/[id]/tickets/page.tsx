@@ -10,6 +10,7 @@ import {
 } from 'react-icons/fi';
 import { toast } from 'react-toastify';
 import { useLanguage } from '@/contexts/LanguageContext';
+import { renderTicketDocument } from '@/utils/ticketDocument';
 import './tickets.css';
 
 interface Ticket {
@@ -297,33 +298,15 @@ const BookingTicketsPage = () => {
             }
 
             const dataUrl = await buildTicketDataUrl(ticket);
-            const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ticket — ${ticket.seatRow}${ticket.seatNumber}</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { background: #0f0f1a; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 32px 16px; font-family: Arial, sans-serif; }
-    .notice { background: linear-gradient(135deg, #6c3ce0, #a855f7); color: #fff; border-radius: 14px; padding: 18px 28px; max-width: 620px; width: 100%; margin-bottom: 24px; text-align: center; box-shadow: 0 4px 24px rgba(108,60,224,0.4); }
-    .notice h2 { font-size: 1.1rem; font-weight: 700; margin-bottom: 6px; letter-spacing: 0.02em; }
-    .notice p { font-size: 0.9rem; opacity: 0.88; line-height: 1.5; }
-    img { max-width: 620px; width: 100%; border-radius: 14px; box-shadow: 0 8px 40px rgba(0,0,0,0.5); }
-  </style>
-</head>
-<body>
-  <div class="notice">
-    <h2>📸 ${t('tickets.saveNotice')}</h2>
-    <p>${t('tickets.saveNoticeDesc')}</p>
-  </div>
-  <img src="${dataUrl}" alt="Ticket ${ticket.seatRow}${ticket.seatNumber}" />
-</body>
-</html>`;
-            // Write the generated HTML into the window we already opened above.
-            win.document.open();
-            win.document.write(html);
-            win.document.close();
+            // Fill the window opened above through the DOM, so ticket fields are only ever text.
+            renderTicketDocument(win.document, {
+                title: `Ticket — ${ticket.seatRow}${ticket.seatNumber}`,
+                imageAlt: `Ticket ${ticket.seatRow}${ticket.seatNumber}`,
+                imageSrc: dataUrl,
+                noticeTitle: `📸 ${t('tickets.saveNotice')}`,
+                noticeText: t('tickets.saveNoticeDesc'),
+                dir: isRTL ? 'rtl' : 'ltr',
+            });
         } catch (err) {
             console.error('Error generating ticket view:', err);
             toast.error('Failed to open ticket view');

@@ -21,6 +21,48 @@ import { assertImageData } from '../config/image-data';
 const DEFAULT_PAYMENT_DEADLINE_MINUTES = 30;
 const DEFAULT_SEAT_HOLD_DEADLINE_MINUTES = 3;
 const EVENT_TIME_ZONE = 'Africa/Cairo';
+// A receipt is still accepted this long after the payment deadline, and cleanup waits as long.
+const PAYMENT_GRACE_MS = 10 * 60 * 1000;
+// Seats one user can have held or awaiting approval for a single event.
+const MAX_UNAPPROVED_SEATS = 10;
+// How long a seat-selection update waits for the same user's previous request to finish.
+const HOLD_LOCK_WAIT_MS = 4000;
+
+type SeatRef = { row: string; seatNumber: number; section: 'main' | 'balcony' };
+type DescribedSeat = SeatRef & { seatType: string; price: number; seatLabel: string };
+type HoldResult = {
+    holdId: string;
+    expiresAt: Date;
+    remainingMs: number;
+    seats: DescribedSeat[];
+};
+
+const emptyCancellationRequest = () => ({
+    status: 'none',
+    requestedAt: null,
+    reason: '',
+    seatsToCancel: [],
+    cancelAll: false,
+});
+
+const seatKeyOf = (seat: any) => `${seat.section || 'main'}-${seat.row}-${seat.seatNumber}`;
+
+function getSeatSide(layout: any, section: string, seatNumber: number): 'Left Side' | 'Right Side' {
+    const floor = section === 'balcony' ? layout?.balcony : layout?.mainFloor;
+    const seatsPerRow = floor?.seatsPerRow || 0;
+    if (!seatsPerRow) return 'Left Side';
+
+    // Lower seat numbers are on the left with the stage at the top, mirrored with it at the bottom.
+    const isLogicalLeft = seatNumber <= (seatsPerRow + 1) / 2;
+    if ((layout?.stage?.position || 'top') === 'top') {
+        return isLogicalLeft ? 'Left Side' : 'Right Side';
+    }
+    return isLogicalLeft ? 'Right Side' : 'Left Side';
+}
+
+function formatSeatLabel(layout: any, section: string, row: string, seatNumber: number): string {
+    return `${row} (${getSeatSide(layout, section, seatNumber)}) ${seatNumber}`;
+}
 
 function zonedDateTimeToTimestamp(
     year: number,
@@ -59,6 +101,21 @@ function zonedDateTimeToTimestamp(
         candidate += requestedWallTime - renderedWallTime;
     }
     return candidate;
+}
+
+/**
+ * A deadline picked from a date input is stored as UTC midnight of that date
+ * and lasts until the end of that day in the event time zone. Values that
+ * carry an explicit time are used as they are.
+ */
+function effectiveCancellationDeadline(value: Date): Date {
+    const date = new Date(value);
+    const isDateOnly = date.getUTCHours() === 0 && date.getUTCMinutes() === 0
+        && date.getUTCSeconds() === 0 && date.getUTCMilliseconds() === 0;
+    if (!Number.isFinite(date.getTime()) || !isDateOnly) return date;
+    return new Date(zonedDateTimeToTimestamp(
+        date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), 23, 59, 59,
+    ) + 999);
 }
 
 @Injectable()
@@ -107,10 +164,10 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                 this.logger.log(`Expired seat hold ${hold._id} cleaned up (${hold.seats.length} seats released)`);
             }
 
-            // 2. Cleanup expired pending bookings
+            // 2. Cleanup pending bookings whose payment deadline and grace period have both passed
             const expiredBookings = await this.bookingModel.find({
                 status: 'pending',
-                pendingExpiresAt: { $lte: new Date() },
+                pendingExpiresAt: { $lte: new Date(Date.now() - PAYMENT_GRACE_MS) },
                 isReceiptUploaded: { $ne: true }, // Don't delete if receipt is uploaded
             } as any).exec();
 
@@ -118,7 +175,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                 const claimedBooking = await this.bookingModel.findOneAndDelete({
                     _id: booking._id,
                     status: 'pending',
-                    pendingExpiresAt: { $lte: new Date() },
+                    pendingExpiresAt: { $lte: new Date(Date.now() - PAYMENT_GRACE_MS) },
                     isReceiptUploaded: { $ne: true },
                 } as any).exec();
                 if (!claimedBooking) continue;
@@ -188,6 +245,84 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         ], { updatePipeline: true }).exec();
     }
 
+    /** Releases the ledger entries of specific seats owned by one booking. */
+    private async releaseBookingSeats(eventId: unknown, bookingId: unknown, seats: any[]) {
+        if (seats.length === 0) return;
+        const owner = new Types.ObjectId(String(bookingId));
+        const seatMatches = seats.map(seat => ({ $and: [
+            { $eq: ['$$seat.row', { $literal: String(seat.row) }] },
+            { $eq: ['$$seat.seatNumber', Number(seat.seatNumber)] },
+            { $eq: [{ $ifNull: ['$$seat.section', 'main'] }, { $literal: seat.section || 'main' }] },
+        ] }));
+        await this.eventModel.updateOne({ _id: String(eventId), hasTheaterSeating: true }, [
+            { $set: { bookedSeats: { $filter: {
+                input: { $ifNull: ['$bookedSeats', []] },
+                as: 'seat',
+                cond: { $not: [{ $and: [
+                    { $eq: ['$$seat.bookingId', owner] },
+                    { $or: seatMatches },
+                ] }] },
+            } } } },
+            { $set: {
+                remainingTickets: { $max: [0, { $subtract: ['$totalTickets', { $size: '$bookedSeats' }] }] },
+            } },
+        ], { updatePipeline: true }).exec();
+    }
+
+    /**
+     * Atomically replaces the ledger entries owned by a hold with entries for `seats`,
+     * owned by `owner`. Nothing is written if any of the seats belongs to someone else.
+     */
+    private async replaceHoldClaims(
+        eventId: unknown,
+        holdId: unknown,
+        seats: { row: string; seatNumber: number; section: string; seatLabel?: string }[],
+        owner: { holdId: unknown } | { bookingId: unknown },
+        extraFilter: Record<string, unknown> = {},
+    ): Promise<boolean> {
+        const holdObjectId = new Types.ObjectId(String(holdId));
+        const ownerFields = 'bookingId' in owner
+            ? { bookingId: new Types.ObjectId(String(owner.bookingId)) }
+            : { holdId: new Types.ObjectId(String(owner.holdId)) };
+        const entries = seats.map(seat => ({
+            _id: new Types.ObjectId(),
+            row: seat.row,
+            seatNumber: seat.seatNumber,
+            section: seat.section,
+            seatLabel: seat.seatLabel || '',
+            ...ownerFields,
+        }));
+        const result = await this.eventModel.updateOne(
+            {
+                _id: String(eventId),
+                ...extraFilter,
+                $nor: seats.map(seat => ({
+                    bookedSeats: { $elemMatch: {
+                        row: seat.row,
+                        seatNumber: seat.seatNumber,
+                        section: seat.section,
+                        holdId: { $ne: holdObjectId },
+                    } },
+                })),
+            } as any,
+            [
+                { $set: { bookedSeats: { $concatArrays: [
+                    { $filter: {
+                        input: { $ifNull: ['$bookedSeats', []] },
+                        as: 'seat',
+                        cond: { $ne: ['$$seat.holdId', holdObjectId] },
+                    } },
+                    { $literal: entries },
+                ] } } },
+                { $set: {
+                    remainingTickets: { $max: [0, { $subtract: ['$totalTickets', { $size: '$bookedSeats' }] }] },
+                } },
+            ],
+            { updatePipeline: true },
+        ).exec();
+        return result.matchedCount === 1;
+    }
+
     private async repairOrphanedSeatClaims(): Promise<void> {
         const now = new Date();
         const [bookingEventIds, holdEventIds] = await Promise.all([
@@ -236,6 +371,20 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                     this.logger.error(`Seat reconciliation conflict for ${eventId}/${key}; leaving existing owner unchanged`);
                     return;
                 }
+
+                // The owner was read earlier in this run; confirm it still claims the seat.
+                const stillClaimed = owner.bookingId
+                    ? await this.bookingModel.exists({
+                        _id: owner.bookingId,
+                        status: { $in: ['pending', 'confirmed'] },
+                        selectedSeats: { $elemMatch: { row, seatNumber } },
+                    } as any)
+                    : await this.seatHoldModel.exists({
+                        _id: owner.holdId,
+                        expiresAt: { $gt: new Date() },
+                        seats: { $elemMatch: { row, seatNumber } },
+                    } as any);
+                if (!stillClaimed) return;
 
                 const entry = {
                     row,
@@ -312,7 +461,9 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
 
     private getRowLabels(floor: any, section: 'main' | 'balcony'): string[] {
         if (Array.isArray(floor?.rowLabels) && floor.rowLabels.length > 0) {
-            return floor.rowLabels.map((row: unknown) => String(row));
+            const labels: string[] = floor.rowLabels.map((row: unknown) => String(row));
+            // Older layouts kept the names of rows that were later removed.
+            return labels.slice(0, Number(floor.rows) || 0);
         }
         const prefix = section === 'balcony' ? 'BALC-' : '';
         return Array.from(
@@ -321,11 +472,69 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         );
     }
 
-    private validateTheaterSeats(theater: TheaterDocument, seats: any[], requireAttendees = false): any[] {
-        if (!Array.isArray(seats) || seats.length === 0 || seats.length > 10) {
-            throw new BadRequestException('Select between 1 and 10 seats');
+    /** Theater seat configuration with the event's per-seat overrides applied. */
+    private getEffectiveSeatConfig(theater: any, event: any): any[] {
+        const plain = (value: any) => typeof value?.toObject === 'function' ? value.toObject() : value;
+        const merged: any[] = (theater?.seatConfig || []).map(plain);
+        for (const raw of event?.seatConfig || []) {
+            const eventSeat = plain(raw);
+            const existingIdx = merged.findIndex(
+                (ts: any) =>
+                    String(ts.row).trim().toLowerCase() === String(eventSeat.row).trim().toLowerCase() &&
+                    Number(ts.seatNumber) === Number(eventSeat.seatNumber) &&
+                    (String(ts.section || 'main').toLowerCase()) === (String(eventSeat.section || 'main').toLowerCase()),
+            );
+            if (existingIdx < 0) {
+                merged.push(eventSeat);
+            } else {
+                merged[existingIdx] = merged[existingIdx].isActive === false
+                    ? { ...eventSeat, isActive: false }
+                    : eventSeat;
+            }
+        }
+        return merged;
+    }
+
+    private findSeatConfig(config: any[], section: string, row: string, seatNumber: number): any {
+        return config.find(
+            (s: any) =>
+                String(s.row).trim().toLowerCase() === String(row).trim().toLowerCase() &&
+                Number(s.seatNumber) === Number(seatNumber) &&
+                (String(s.section || 'main').toLowerCase()) === String(section).toLowerCase(),
+        );
+    }
+
+    private isSeatConfigActive(seatConfig: any): boolean {
+        return seatConfig?.isActive !== false
+            && String(seatConfig?.seatType || '').toLowerCase() !== 'disabled';
+    }
+
+    /** Server-side type, price and label of a seat. */
+    private describeSeat(event: any, theater: any, config: any[], seat: any): DescribedSeat {
+        const section = seat.section === 'balcony' ? 'balcony' : 'main';
+        const row = String(seat.row);
+        const seatNumber = Number(seat.seatNumber);
+        const seatConfig = this.findSeatConfig(config, section, row, seatNumber);
+        const seatType = (seatConfig?.seatType || 'standard').toLowerCase();
+        const pricing = (event.seatPricing || []).find(
+            (p: any) => String(p.seatType).toLowerCase() === seatType,
+        );
+        return {
+            row,
+            seatNumber,
+            section,
+            seatType,
+            price: pricing ? pricing.price : (event.ticketPrice || 0),
+            seatLabel: formatSeatLabel(theater?.layout, section, row, seatNumber),
+        };
+    }
+
+    private validateTheaterSeats(theater: TheaterDocument, event: EventDocument, seats: any[], requireAttendees = false): any[] {
+        if (!Array.isArray(seats) || seats.length === 0 || seats.length > MAX_UNAPPROVED_SEATS) {
+            throw new BadRequestException(`Select between 1 and ${MAX_UNAPPROVED_SEATS} seats`);
         }
 
+        const config = this.getEffectiveSeatConfig(theater, event);
         const keys = new Set<string>();
         return seats.map((seat) => {
             const section = seat.section === 'balcony' ? 'balcony' : 'main';
@@ -343,7 +552,9 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                 throw new BadRequestException(`Invalid or duplicate seat ${key}`);
             }
             keys.add(key);
-            if ((theater.layout.removedSeats || []).includes(key) || (theater.layout.disabledSeats || []).includes(key)) {
+            if ((theater.layout.removedSeats || []).includes(key)
+                || (theater.layout.disabledSeats || []).includes(key)
+                || !this.isSeatConfigActive(this.findSeatConfig(config, section, row, seatNumber))) {
                 throw new BadRequestException(`Seat ${key} is unavailable`);
             }
             if (requireAttendees && (!String(seat.attendeeFirstName || '').trim() || !String(seat.attendeeLastName || '').trim() || !/^01\d{9}$/.test(String(seat.attendeePhone || '')))) {
@@ -353,22 +564,71 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         });
     }
 
+    /**
+     * Limits how many seats a user can have tied up for one event before approval:
+     * pending bookings (with or without a receipt) plus the seats being requested.
+     */
+    private async assertUnapprovedSeatLimit(eventId: string, userId: string, requestedSeats: number): Promise<void> {
+        const pendingBookings = await this.bookingModel
+            .find({ StandardId: userId, eventId, status: 'pending' } as any)
+            .select('numberOfTickets')
+            .lean()
+            .exec();
+        const pendingSeats = pendingBookings.reduce((sum: number, b: any) => sum + (b.numberOfTickets || 0), 0);
+        if (pendingSeats + requestedSeats > MAX_UNAPPROVED_SEATS) {
+            throw new BadRequestException(
+                `You can have up to ${MAX_UNAPPROVED_SEATS} seats held or awaiting approval for this event. ` +
+                `You already have ${pendingSeats} awaiting approval and are requesting ${requestedSeats}.`,
+            );
+        }
+    }
+
+    /**
+     * Sets the seats the user is holding for an event. Called on every change of the
+     * seat selection: an unexpired hold keeps its original expiry and only its seats change.
+     */
     async holdSeats(
         eventId: string,
         seats: { row: string; seatNumber: number; section: string }[],
         userId: string,
-    ): Promise<{ holdId: string; expiresAt: Date; seats: any[] }> {
+    ): Promise<HoldResult> {
         return this.withUserBookingLock(userId, async () => {
             await this.assertNoUnpaidBooking(userId, eventId);
             return this.holdSeatsUnlocked(eventId, seats, userId);
-        });
+        }, HOLD_LOCK_WAIT_MS);
+    }
+
+    private holdResponse(hold: { _id: unknown; expiresAt: Date }, seats: DescribedSeat[]): HoldResult {
+        return {
+            holdId: String(hold._id),
+            expiresAt: hold.expiresAt,
+            remainingMs: Math.max(0, new Date(hold.expiresAt).getTime() - Date.now()),
+            seats,
+        };
+    }
+
+    private async seatConflictError(
+        eventId: string,
+        seats: DescribedSeat[],
+        ownHoldId?: unknown,
+    ): Promise<ConflictException> {
+        const currentEvent = await this.eventModel.findById(eventId).select('bookedSeats').lean().exec();
+        const taken = new Set(
+            (currentEvent?.bookedSeats || [])
+                .filter((s: any) => !ownHoldId || String(s.holdId) !== String(ownHoldId))
+                .map(seatKeyOf),
+        );
+        const conflicting = seats.filter(s => taken.has(seatKeyOf(s))).map(s => s.seatLabel);
+        return new ConflictException(
+            `One or more seats are no longer available${conflicting.length ? `: ${conflicting.join(', ')}` : ''}. Please refresh the page to see current availability.`,
+        );
     }
 
     private async holdSeatsUnlocked(
         eventId: string,
         seats: { row: string; seatNumber: number; section: string }[],
         userId: string,
-    ): Promise<{ holdId: string; expiresAt: Date; seats: any[] }> {
+    ): Promise<HoldResult> {
         const event = await this.eventModel.findById(eventId).exec();
         if (!event) {
             throw new NotFoundException('Event not found');
@@ -383,30 +643,61 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         if (!theater) {
             throw new NotFoundException('Theater not found for this event');
         }
-        seats = this.validateTheaterSeats(theater, seats);
+        const config = this.getEffectiveSeatConfig(theater, event);
+        const described: DescribedSeat[] = this.validateTheaterSeats(theater, event, seats)
+            .map((s: any) => this.describeSeat(event, theater, config, s));
+        await this.assertUnapprovedSeatLimit(eventId, userId, described.length);
 
-        // Release any existing holds by this user for this event first
-        await this.releaseUserHolds(eventId, userId);
+        const storedSeats = described.map(s => ({ row: s.row, seatNumber: s.seatNumber, section: s.section }));
 
-        // Create the SeatHold document to get the holdId
+        // One hold per user and event: the unexpired one is updated, any others are released.
+        const existingHolds = await this.seatHoldModel
+            .find({ eventId, userId } as any)
+            .sort({ createdAt: -1 })
+            .exec();
+        const now = new Date();
+        const activeHold = existingHolds.find(hold => hold.expiresAt > now);
+        for (const hold of existingHolds) {
+            if (hold !== activeHold) await this.releaseHold(hold._id.toString(), userId);
+        }
+
+        if (activeHold) {
+            const holdId = activeHold._id;
+            const replaced = await this.replaceHoldClaims(
+                eventId, holdId, described, { holdId },
+                { remainingTickets: { $gte: described.length - activeHold.seats.length } },
+            );
+            if (!replaced) {
+                // Nothing was written, so the previous selection is still held.
+                throw await this.seatConflictError(eventId, described, holdId);
+            }
+            const updatedHold = await this.seatHoldModel.findOneAndUpdate(
+                { _id: holdId, userId, expiresAt: { $gt: new Date() } } as any,
+                { $set: { seats: storedSeats } },
+                { returnDocument: 'after' },
+            ).exec();
+            if (!updatedHold) {
+                await this.seatHoldModel.deleteOne({ _id: holdId }).exec();
+                await this.removeSeatClaims(eventId, [holdId], []);
+                throw new BadRequestException('Seat hold has expired. Please select seats again.');
+            }
+            return this.holdResponse(updatedHold as any, described);
+        }
+
+        // No active hold: create one, which starts the timer.
         const seatHoldDeadlineMinutes = this.getSeatHoldDeadlineMinutes(event);
         const holdExpiresAt = new Date(Date.now() + seatHoldDeadlineMinutes * 60 * 1000);
-        const normalizedSeats = seats.map(s => ({
-            row: String(s.row),
-            seatNumber: Number(s.seatNumber),
-            section: s.section || 'main',
-        }));
 
         const seatHold = new this.seatHoldModel({
             userId,
             eventId,
-            seats: normalizedSeats,
+            seats: storedSeats,
             expiresAt: holdExpiresAt,
         });
         const savedHold = await seatHold.save();
 
         // Atomic: push seats to event.bookedSeats ONLY if none of them exist yet
-        const seatConditions = normalizedSeats.map(s => ({
+        const seatConditions = storedSeats.map(s => ({
             bookedSeats: {
                 $elemMatch: {
                     row: s.row,
@@ -416,63 +707,59 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             },
         }));
 
-        const holdEntries = normalizedSeats.map(s => ({
+        const holdEntries = described.map(s => ({
             row: s.row,
             seatNumber: s.seatNumber,
             section: s.section,
-            seatLabel: (s as any).seatLabel,
+            seatLabel: s.seatLabel,
             holdId: savedHold._id,
         }));
 
         const result = await this.eventModel.findOneAndUpdate(
             {
                 _id: eventId,
-                remainingTickets: { $gte: normalizedSeats.length },
+                remainingTickets: { $gte: storedSeats.length },
                 $nor: seatConditions,
             },
             {
                 $push: { bookedSeats: { $each: holdEntries } },
-                $inc: { remainingTickets: -normalizedSeats.length },
+                $inc: { remainingTickets: -storedSeats.length },
             },
             { returnDocument: 'after' },
         );
 
         if (!result) {
-            // Atomic check failed — some seats already taken
+            // Atomic check failed: some seats are already taken
             await this.seatHoldModel.findByIdAndDelete(savedHold._id).exec();
-
-            // Find which specific seats conflict
-            const currentEvent = await this.eventModel.findById(eventId).exec();
-            const bookedSet = new Set(
-                (currentEvent?.bookedSeats || []).map(
-                    (s: any) => `${s.section}-${s.row}-${s.seatNumber}`,
-                ),
-            );
-            const conflicting = normalizedSeats
-                .filter(s => bookedSet.has(`${s.section}-${s.row}-${s.seatNumber}`))
-                .map(s => (s as any).seatLabel || `${s.row}${s.seatNumber}`);
-
-            throw new BadRequestException(
-                `One or more seats are no longer available: ${conflicting.join(', ')}. Please refresh the page to see current availability.`,
-            );
+            throw await this.seatConflictError(eventId, described);
         }
 
-        return {
-            holdId: savedHold._id.toString(),
-            expiresAt: holdExpiresAt,
-            seats: normalizedSeats,
-        };
+        return this.holdResponse(savedHold as any, described);
     }
 
     /**
-     * Find an active seat hold for a specific user and event.
+     * Find an active seat hold for a specific user and event, in the same shape as holdSeats.
      */
-    async findActiveHold(eventId: string, userId: string): Promise<SeatHoldDocument | null> {
-        return this.seatHoldModel.findOne({
+    async findActiveHold(eventId: string, userId: string): Promise<(HoldResult & { _id: string }) | null> {
+        if (!Types.ObjectId.isValid(eventId)) {
+            throw new BadRequestException('Invalid event ID');
+        }
+        const hold = await this.seatHoldModel.findOne({
             eventId,
             userId,
             expiresAt: { $gt: new Date() },
-        } as any).exec();
+        } as any).sort({ createdAt: -1 }).exec();
+        if (!hold) return null;
+
+        const event = await this.eventModel
+            .findById(eventId)
+            .select('theater seatConfig seatPricing ticketPrice')
+            .exec();
+        if (!event) return null;
+        const theater = await this.theaterModel.findById(event.theater).exec();
+        const config = this.getEffectiveSeatConfig(theater, event);
+        const seats = hold.seats.map((s: any) => this.describeSeat(event, theater, config, s));
+        return { _id: hold._id.toString(), ...this.holdResponse(hold as any, seats) };
     }
 
     /**
@@ -500,28 +787,14 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
-    /**
-     * Release all holds by a user for a specific event.
-     */
-    private async releaseUserHolds(eventId: string, userId: string): Promise<void> {
-        const existingHolds = await this.seatHoldModel.find({
-            eventId,
-            userId,
-        } as any).exec();
-
-        for (const hold of existingHolds) {
-            await this.releaseHold(hold._id.toString(), userId);
-        }
-    }
-
-
     async findUnpaidBookings(userId: string) {
-        return this.bookingModel.find({
+        const bookings = await this.bookingModel.find({
             StandardId: userId,
             status: 'pending',
             isReceiptUploaded: { $ne: true },
             pendingExpiresAt: { $gt: new Date() },
         } as any).select('_id eventId status isReceiptUploaded pendingExpiresAt numberOfTickets').lean().exec();
+        return bookings.map(booking => ({ ...booking, pendingRemainingMs: this.pendingRemainingMs(booking) }));
     }
 
     private async assertNoUnpaidBooking(userId: string, eventId: string): Promise<void> {
@@ -537,16 +810,24 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
-    private async withUserBookingLock<T>(userId: string, action: () => Promise<T>): Promise<T> {
+    private async withUserBookingLock<T>(userId: string, action: () => Promise<T>, waitMs = 0): Promise<T> {
         const lockToken = new Types.ObjectId().toString();
-        const now = new Date();
-        const lockedUser = await this.userModel.findOneAndUpdate(
-            { _id: userId, $or: [
-                { bookingCreationLockUntil: { $exists: false } },
-                { bookingCreationLockUntil: { $lte: now } },
-            ] },
-            { $set: { bookingCreationLockUntil: new Date(now.getTime() + 5 * 60_000), bookingCreationLockToken: lockToken } },
-        ).exec();
+        const waitUntil = Date.now() + waitMs;
+        const acquire = () => {
+            const now = new Date();
+            return this.userModel.findOneAndUpdate(
+                { _id: userId, $or: [
+                    { bookingCreationLockUntil: { $exists: false } },
+                    { bookingCreationLockUntil: { $lte: now } },
+                ] },
+                { $set: { bookingCreationLockUntil: new Date(now.getTime() + 5 * 60_000), bookingCreationLockToken: lockToken } },
+            ).exec();
+        };
+        let lockedUser = await acquire();
+        while (!lockedUser && Date.now() < waitUntil) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            lockedUser = await acquire();
+        }
         if (!lockedUser) {
             throw new ConflictException('Another booking is being processed. Please try again in a moment.');
         }
@@ -664,54 +945,26 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             if (!theater) {
                 throw new NotFoundException('Theater not found for this event');
             }
-            selectedSeats = this.validateTheaterSeats(theater, selectedSeats, true);
-
-            const mergedSeatConfig = [...(theater.seatConfig || [])];
-            if (event.seatConfig && event.seatConfig.length > 0) {
-                event.seatConfig.forEach((eventSeat: any) => {
-                    const existingIdx = mergedSeatConfig.findIndex(
-                        (ts: any) =>
-                            String(ts.row).trim().toLowerCase() === String(eventSeat.row).trim().toLowerCase() &&
-                            Number(ts.seatNumber) === Number(eventSeat.seatNumber) &&
-                            (String(ts.section || 'main').toLowerCase()) === (String(eventSeat.section || 'main').toLowerCase()),
-                    );
-                    if (existingIdx >= 0) {
-                        mergedSeatConfig[existingIdx] = eventSeat;
-                    } else {
-                        mergedSeatConfig.push(eventSeat);
-                    }
-                });
+            selectedSeats = this.validateTheaterSeats(theater, event, selectedSeats, true);
+            if (requiresOrganizerApproval) {
+                const otherHolds = await this.seatHoldModel.find({
+                    eventId,
+                    userId,
+                    expiresAt: { $gt: new Date() },
+                    ...(hold ? { _id: { $ne: hold._id } } : {}),
+                } as any).select('seats').lean().exec();
+                const heldElsewhere = otherHolds.reduce((sum: number, h: any) => sum + h.seats.length, 0);
+                await this.assertUnapprovedSeatLimit(eventId, userId, selectedSeats.length + heldElsewhere);
             }
 
-            const seatsWithPrices = selectedSeats.map((seat: any) => {
-                const seatConfig = mergedSeatConfig.find(
-                    (s: any) =>
-                        String(s.row).trim().toLowerCase() === String(seat.row).trim().toLowerCase() &&
-                        Number(s.seatNumber) === Number(seat.seatNumber) &&
-                        (String(s.section || 'main').toLowerCase()) === (String(seat.section || 'main').toLowerCase()),
-                );
-
-                const seatType = (seatConfig?.seatType || 'standard').toLowerCase();
-
-                // Case-insensitive pricing lookup
-                const pricing = event.seatPricing.find(
-                    (p: any) => String(p.seatType).toLowerCase() === seatType
-                );
-
-                const price = pricing ? pricing.price : (event.ticketPrice || 0);
-
-                return {
-                    row: String(seat.row),
-                    seatNumber: Number(seat.seatNumber),
-                    section: seat.section || 'main',
-                    seatType,
-                    price,
-                    seatLabel: seat.seatLabel,
-                    attendeeFirstName: seat.attendeeFirstName || '',
-                    attendeeLastName: seat.attendeeLastName || '',
-                    attendeePhone: seat.attendeePhone || '',
-                };
-            });
+            // Type, price and label are derived on the server; client-supplied values are ignored.
+            const config = this.getEffectiveSeatConfig(theater, event);
+            const seatsWithPrices = selectedSeats.map((seat: any) => ({
+                ...this.describeSeat(event, theater, config, seat),
+                attendeeFirstName: seat.attendeeFirstName || '',
+                attendeeLastName: seat.attendeeLastName || '',
+                attendeePhone: seat.attendeePhone || '',
+            }));
 
             totalPrice = seatsWithPrices.reduce(
                 (sum: number, seat: any) => sum + seat.price,
@@ -737,17 +990,12 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
                     await this.bookingModel.findByIdAndDelete(savedBooking._id).exec();
                     throw new BadRequestException('Seat hold was already used or has expired. Please select seats again.');
                 }
-                // Convert hold entries → booking entries in bookedSeats
-                // Convert the existing event entries atomically so the seats are never briefly available.
-                const converted = await this.eventModel.updateOne(
-                    { _id: eventId, 'bookedSeats.holdId': hold._id } as any,
-                    {
-                        $set: { 'bookedSeats.$[held].bookingId': savedBooking._id },
-                        $unset: { 'bookedSeats.$[held].holdId': '' },
-                    },
-                    { arrayFilters: [{ 'held.holdId': hold._id }] },
-                ).exec();
-                if (converted.modifiedCount !== 1) {
+                // Replace the hold's entries with booking entries in one write, so the seats are never briefly available.
+                const converted = await this.replaceHoldClaims(
+                    eventId, hold._id, seatsWithPrices, { bookingId: savedBooking._id },
+                    { 'bookedSeats.holdId': hold._id },
+                );
+                if (!converted) {
                     await this.bookingModel.findByIdAndDelete(savedBooking._id).exec();
                     await this.removeSeatClaims(eventId, [hold._id], []);
                     throw new BadRequestException('Seat hold could not be converted. Please select seats again.');
@@ -805,6 +1053,10 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         } else {
             if (!Number.isInteger(numberOfTickets) || numberOfTickets < 1) {
                 throw new BadRequestException('Number of tickets must be a positive integer');
+            }
+
+            if (requiresOrganizerApproval) {
+                await this.assertUnapprovedSeatLimit(eventId, userId, numberOfTickets);
             }
 
             totalPrice = numberOfTickets * event.ticketPrice;
@@ -902,12 +1154,18 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         return user?.role === UserRole.ADMIN;
     }
 
+    /** Organizer rights over an event require both ownership and the Organizer role at request time. */
+    private isManagingOrganizer(event: EventDocument, user: any): boolean {
+        return user?.role === UserRole.ORGANIZER
+            && event.organizerId.toString() === user?._id?.toString();
+    }
+
     private async assertEventManager(eventId: any, user: any): Promise<EventDocument> {
         const event = await this.eventModel.findById(eventId).exec();
         if (!event) {
             throw new NotFoundException('Event not found');
         }
-        if (!this.isAdmin(user) && event.organizerId.toString() !== user?._id?.toString()) {
+        if (!this.isAdmin(user) && !this.isManagingOrganizer(event, user)) {
             throw new ForbiddenException('Only the event organizer or an admin can access these bookings');
         }
         return event;
@@ -920,11 +1178,38 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         await this.assertEventManager(booking.eventId, user);
     }
 
-    async findOne(id: string, user: any): Promise<BookingDocument> {
+    /** Milliseconds left to pay, on the server clock; null when no payment deadline is running. */
+    private pendingRemainingMs(booking: any): number | null {
+        if (booking.status !== 'pending' || booking.isReceiptUploaded || !booking.pendingExpiresAt) {
+            return null;
+        }
+        return Math.max(0, new Date(booking.pendingExpiresAt).getTime() - Date.now());
+    }
+
+    private presentBooking(booking: any): any {
+        const item = typeof booking.toObject === 'function' ? booking.toObject() : booking;
+        item.pendingRemainingMs = this.pendingRemainingMs(item);
+        if (item.eventId?.cancellationDeadline) {
+            item.eventId.cancellationDeadline = effectiveCancellationDeadline(item.eventId.cancellationDeadline);
+        }
+        return item;
+    }
+
+    async findOne(id: string, user: any): Promise<any> {
+        const owner = await this.bookingModel.findById(id).select('StandardId eventId').exec();
+        if (!owner) {
+            throw new NotFoundException('Booking not found');
+        }
+        await this.assertBookingAccess(owner, user);
+
         const booking = await this.bookingModel
             .findById(id)
+            .select('-instapayReceipt')
             .populate({
                 path: 'eventId',
+                select:
+                    'title description date startTime endTime location category image ticketPrice ' +
+                    'cancellationDeadline organizerId hasTheaterSeating theater',
                 populate: {
                     path: 'organizerId',
                     select: 'name instapayNumber instapayQR instapayLink'
@@ -934,20 +1219,19 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         if (!booking) {
             throw new NotFoundException('Booking not found');
         }
-        await this.assertBookingAccess(booking, user);
-        return booking;
+        return this.presentBooking(booking);
     }
-    
+
     async findReceipt(id: string, user: any): Promise<string> {
         const booking = await this.bookingModel
             .findById(id)
             .exec();
-        
+
         if (!booking) {
             throw new NotFoundException('Booking not found');
         }
         await this.assertBookingAccess(booking, user);
-        
+
         return booking.instapayReceipt;
     }
 
@@ -972,9 +1256,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             .exec();
 
         return bookings.map((booking) => {
-            const item = typeof (booking as any).toObject === 'function'
-                ? (booking as any).toObject()
-                : booking;
+            const item = this.presentBooking(booking);
             const organizer = item.eventId?.organizerId;
             const needsPaymentDetails = item.status === 'pending' && !item.isReceiptUploaded;
             if (!needsPaymentDetails && organizer && typeof organizer === 'object') {
@@ -1016,13 +1298,13 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         return { currentSeats: [...currentSeats.values()] };
     }
 
-    async findAllForSpecificUser(targetUserId: string, requestingUser: any): Promise<BookingDocument[]> {
+    async findAllForSpecificUser(targetUserId: string, requestingUser: any): Promise<any[]> {
         // Enforce admin check
         if (requestingUser.role !== 'System Admin') {
             throw new ForbiddenException('Only admins can view other users bookings');
         }
 
-        return this.bookingModel
+        const bookings = await this.bookingModel
             .find({ StandardId: targetUserId } as any)
             .select(
                 'StandardId eventId numberOfTickets totalPrice status hasTheaterSeating ' +
@@ -1040,6 +1322,23 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             })
             .sort({ createdAt: -1 })
             .exec();
+        return bookings.map((booking) => this.presentBooking(booking));
+    }
+
+    private bookingChangedError(): ConflictException {
+        return new ConflictException('This booking was changed by another request. Refresh and try again.');
+    }
+
+    /** Returns the capacity of a booking that this request has just deleted or moved out of an active status. */
+    private async releaseBookingCapacity(booking: BookingDocument): Promise<void> {
+        if (booking.hasTheaterSeating && booking.selectedSeats?.length > 0) {
+            await this.removeSeatClaims(booking.eventId, [], [booking._id]);
+        } else {
+            await this.eventModel.updateOne(
+                { _id: booking.eventId } as any,
+                { $inc: { remainingTickets: booking.numberOfTickets } },
+            ).exec();
+        }
     }
 
     async delete(id: string, userId: string): Promise<void> {
@@ -1057,23 +1356,20 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             throw new BadRequestException(`Cannot cancel a ${booking.status} booking`);
         }
 
-        const event = await this.eventModel.findById(booking.eventId).exec();
+        const event = await this.eventModel.findById(booking.eventId).select('_id').exec();
         if (!event) {
             throw new NotFoundException('Event not found');
         }
 
-        if (booking.hasTheaterSeating && booking.selectedSeats?.length > 0) {
-            await this.eventModel.findByIdAndUpdate(booking.eventId, {
-                $pull: { bookedSeats: { bookingId: booking._id } },
-                $inc: { remainingTickets: booking.numberOfTickets },
-            });
-        } else {
-            await this.eventModel.findByIdAndUpdate(booking.eventId, {
-                $inc: { remainingTickets: booking.numberOfTickets },
-            });
+        // Claim the booking first: only the request that removes it gives its seats back.
+        const claimed = await this.bookingModel.findOneAndDelete({
+            _id: booking._id,
+            status: 'pending',
+        } as any).exec();
+        if (!claimed) {
+            throw this.bookingChangedError();
         }
-
-        await this.bookingModel.findByIdAndDelete(id).exec();
+        await this.releaseBookingCapacity(claimed);
     }
 
     async findAllForEvent(eventId: string, user: any): Promise<BookingDocument[]> {
@@ -1104,76 +1400,119 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         if (!event) {
             throw new NotFoundException('Event not found');
         }
-        const isAdmin = user.role === 'System Admin';
-        const isOrganizer = event.organizerId.toString() === user._id.toString();
-        if (!isAdmin && !isOrganizer) {
+        if (!this.isAdmin(user) && !this.isManagingOrganizer(event, user)) {
             throw new ForbiddenException('Only the event organizer or an admin can update booking status');
         }
 
-        // If rejecting a previously pending booking that had seats, release the seats
-        if (status === 'rejected') {
-            const releaseUpdate = booking.hasTheaterSeating && booking.selectedSeats?.length > 0
-                ? { $pull: { bookedSeats: { bookingId: booking._id } }, $inc: { remainingTickets: booking.numberOfTickets } }
-                : { $inc: { remainingTickets: booking.numberOfTickets } };
-            await this.eventModel.findByIdAndUpdate(booking.eventId, releaseUpdate).exec();
+        return status === 'rejected'
+            ? this.rejectPendingBooking(booking)
+            : this.approvePendingBooking(booking, event);
+    }
+
+    private async rejectPendingBooking(booking: BookingDocument): Promise<BookingDocument> {
+        const rejected = await this.bookingModel.findOneAndUpdate(
+            { _id: booking._id, status: 'pending' } as any,
+            { $set: { status: 'rejected' } },
+            { returnDocument: 'after' },
+        ).exec();
+        if (!rejected) {
+            throw this.bookingChangedError();
         }
 
-        // If confirming, clear the TTL so it doesn't auto-delete
-        if (status === 'confirmed') {
-            booking.pendingExpiresAt = null as any;
+        await this.releaseBookingCapacity(rejected);
+
+        if (rejected.cancellationRequest?.status !== 'pending') {
+            return rejected;
+        }
+        // A rejected booking has nothing left to cancel, so an open request is closed with it.
+        const closed = await this.bookingModel.findOneAndUpdate(
+            { _id: booking._id, 'cancellationRequest.status': 'pending' } as any,
+            {
+                $set: { cancellationRequest: emptyCancellationRequest() },
+                $push: { cancellationHistory: {
+                    status: 'rejected',
+                    requestedAt: rejected.cancellationRequest.requestedAt,
+                    reason: rejected.cancellationRequest.reason,
+                    seatsToCancel: rejected.cancellationRequest.seatsToCancel,
+                    cancelAll: rejected.cancellationRequest.cancelAll,
+                } },
+            } as any,
+            { returnDocument: 'after' },
+        ).exec();
+        return closed ?? rejected;
+    }
+
+    private async approvePendingBooking(booking: BookingDocument, event: EventDocument): Promise<BookingDocument> {
+        const hasReceipt = booking.isReceiptUploaded === true || Boolean(booking.instapayReceipt);
+        if (event.requiresOrganizerApproval !== false && !hasReceipt) {
+            throw new BadRequestException('This booking cannot be approved until the buyer uploads the payment receipt');
         }
 
-        booking.status = status;
+        const eventId = booking.eventId.toString();
+        // Row labels are compared as plain strings, ignoring case.
+        const sameSeat = (entry: any, seat: any) =>
+            String(entry.row).toLowerCase() === String(seat.row).toLowerCase()
+            && Number(entry.seatNumber) === Number(seat.seatNumber)
+            && (entry.section || 'main') === (seat.section || 'main');
+        const missingSeats: any[] = [];
+        for (const seat of booking.selectedSeats || []) {
+            const entries = (event.bookedSeats || []).filter((entry: any) => sameSeat(entry, seat));
+            if (entries.some((entry: any) => entry.holdId
+                || (entry.bookingId && String(entry.bookingId) !== String(booking._id)))) {
+                throw new ConflictException(`Seat ${seat.seatLabel || `${seat.row}${seat.seatNumber}`} is no longer reserved for this booking`);
+            }
+            if (entries.length === 0) missingSeats.push(seat);
+        }
 
-        if (status === 'confirmed') {
-            const seats = booking.selectedSeats;
-            const eventId = booking.eventId.toString();
+        // Claim the transition first; a concurrent reject then finds a non-pending booking.
+        const claimed = await this.bookingModel.findOneAndUpdate(
+            { _id: booking._id, status: 'pending' } as any,
+            { $set: { status: 'confirmed', pendingExpiresAt: null } },
+            { returnDocument: 'after' },
+        ).exec();
+        if (!claimed) {
+            throw this.bookingChangedError();
+        }
 
-            // Atomic repair: Add missing seats to event.bookedSeats if they aren't there
-            const seatUpdates = seats.map(s => ({
-                row: s.row,
-                seatNumber: s.seatNumber,
-                section: s.section || 'main',
-                seatLabel: s.seatLabel || `${s.row}${s.seatNumber}`,
-                bookingId: booking._id
-            }));
-
-            for (const seat of seatUpdates) {
+        // Do not keep a confirmed state unless every seat is recorded and every QR was issued.
+        try {
+            for (const seat of missingSeats) {
+                if (!(claimed.selectedSeats || []).some((s: any) => sameSeat(s, seat))) continue;
+                const section = seat.section || 'main';
+                const row = String(seat.row);
+                const seatNumber = Number(seat.seatNumber);
                 await this.eventModel.updateOne(
                     {
                         _id: eventId,
-                        "bookedSeats": {
-                            $not: {
-                                $elemMatch: {
-                                    row: { $regex: new RegExp(`^${seat.row}$`, 'i') },
-                                    seatNumber: seat.seatNumber,
-                                    section: seat.section
-                                }
-                            }
-                        }
-                    },
-                    { $push: { bookedSeats: seat } }
-                );
+                        bookedSeats: { $not: { $elemMatch: { row, seatNumber, section } } },
+                    } as any,
+                    {
+                        $push: { bookedSeats: {
+                            row,
+                            seatNumber,
+                            section,
+                            seatLabel: seat.seatLabel || '',
+                            bookingId: booking._id,
+                        } },
+                        $inc: { remainingTickets: -1 },
+                    } as any,
+                ).exec();
             }
+            await this.generateTicketsIfAutoConfirmed(claimed);
+        } catch {
+            await this.ticketsService.deleteTicketsForBooking(booking._id.toString());
+            await this.bookingModel.updateOne(
+                { _id: booking._id, status: 'confirmed' } as any,
+                { $set: { status: 'pending', pendingExpiresAt: booking.pendingExpiresAt ?? null } },
+            ).exec();
+            throw new BadRequestException('Unable to issue QR tickets. The booking remains pending.');
         }
 
-        // Do not persist a confirmed state unless every QR was issued successfully.
-        if (status === 'confirmed') {
-            try {
-                await this.generateTicketsIfAutoConfirmed(booking);
-            } catch {
-                await this.ticketsService.deleteTicketsForBooking(bookingId);
-                throw new BadRequestException('Unable to issue QR tickets. The booking remains pending.');
-            }
-        }
-
-        const savedBooking = await booking.save();
-
-        return savedBooking;
+        return claimed;
     }
 
     async uploadReceipt(bookingId: string, userId: string, receiptBase64: string): Promise<BookingDocument> {
-        const booking = await this.bookingModel.findById(bookingId).exec();
+        const booking = await this.bookingModel.findById(bookingId).select('StandardId status pendingExpiresAt').exec();
 
         if (!booking) {
             throw new NotFoundException('Booking not found');
@@ -1186,17 +1525,30 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         if (booking.status !== 'pending') {
             throw new BadRequestException('Receipts can only be uploaded for pending bookings');
         }
-        if (booking.pendingExpiresAt && booking.pendingExpiresAt <= new Date()) {
+        // A payment made just before the deadline may arrive slightly after it.
+        const oldestAcceptedDeadline = new Date(Date.now() - PAYMENT_GRACE_MS);
+        if (booking.pendingExpiresAt && booking.pendingExpiresAt <= oldestAcceptedDeadline) {
             throw new BadRequestException('This booking has expired');
         }
         assertImageData(receiptBase64);
 
-        booking.instapayReceipt = receiptBase64;
-        booking.isReceiptUploaded = true;
-        // Remove expiration time so it won't auto-delete
-        booking.pendingExpiresAt = null as any;
-
-        return booking.save();
+        const updated = await this.bookingModel.findOneAndUpdate(
+            {
+                _id: booking._id,
+                status: 'pending',
+                $or: [
+                    { pendingExpiresAt: null },
+                    { pendingExpiresAt: { $gt: oldestAcceptedDeadline } },
+                ],
+            } as any,
+            // Clearing the expiration time keeps the booking out of automatic cleanup.
+            { $set: { instapayReceipt: receiptBase64, isReceiptUploaded: true, pendingExpiresAt: null } },
+            { returnDocument: 'after' },
+        ).exec();
+        if (!updated) {
+            throw new BadRequestException('This booking has expired or is no longer pending');
+        }
+        return updated;
     }
 
     async getAvailableSeats(eventId: string): Promise<any> {
@@ -1248,129 +1600,38 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             }
         }
 
-        const mergedSeatConfig = [...(theater.seatConfig || [])];
-        if (event.seatConfig && event.seatConfig.length > 0) {
-            event.seatConfig.forEach((eventSeat: any) => {
-                const existingIdx = mergedSeatConfig.findIndex(
-                    (ts: any) =>
-                        String(ts.row).trim().toLowerCase() === String(eventSeat.row).trim().toLowerCase() &&
-                        Number(ts.seatNumber) === Number(eventSeat.seatNumber) &&
-                        (String(ts.section || 'main').toLowerCase()) === (String(eventSeat.section || 'main').toLowerCase()),
-                );
-                if (existingIdx >= 0) {
-                    mergedSeatConfig[existingIdx] = eventSeat;
-                } else {
-                    mergedSeatConfig.push(eventSeat);
-                }
-            });
-        }
-
+        const config = this.getEffectiveSeatConfig(theater, event);
         const allSeats = [];
         const removedSeatsSet = new Set(theater.layout.removedSeats || []);
         const disabledSeatsSet = new Set(theater.layout.disabledSeats || []);
 
-        // Helper to compute human-readable left/right side relative to the stage
-        const computeSeatSide = (
-            section: 'main' | 'balcony',
-            seatNumber: number,
-        ): 'Left Side' | 'Right Side' => {
-            const stagePos = (theater.layout.stage?.position || 'top') as 'top' | 'bottom';
-            const floorLayout = section === 'balcony'
-                ? theater.layout.balcony
-                : theater.layout.mainFloor;
-            const seatsPerRow = floorLayout?.seatsPerRow || 0;
-            if (!seatsPerRow) {
-                return 'Left Side';
-            }
-            const mid = (seatsPerRow + 1) / 2;
-            const isLogicalLeft = seatNumber <= mid;
-
-            // When the stage is at the top, lower seat numbers are visually on the left.
-            // When the stage is at the bottom, flip the visual left/right.
-            if (stagePos === 'top') {
-                return isLogicalLeft ? 'Left Side' : 'Right Side';
-            }
-            return isLogicalLeft ? 'Right Side' : 'Left Side';
-        };
-
-        // Main floor
-        const mainRows = theater.layout.mainFloor.rows;
-        const mainRowLabels = theater.layout.mainFloor.rowLabels || [];
-        for (let r = 0; r < mainRows; r++) {
-            const rowLabel = mainRowLabels[r] || String.fromCharCode(65 + r);
-            for (let s = 1; s <= theater.layout.mainFloor.seatsPerRow; s++) {
-                const seatKey = `main-${rowLabel}-${s}`;
-                if (removedSeatsSet.has(seatKey)) continue;
-
-                const seatConfig = mergedSeatConfig.find(
-                    (sc: any) =>
-                        String(sc.row).trim().toLowerCase() === String(rowLabel).trim().toLowerCase() &&
-                        Number(sc.seatNumber) === Number(s) &&
-                        (String(sc.section || 'main').toLowerCase()) === 'main',
-                );
-                const isDisabled = disabledSeatsSet.has(seatKey);
-                const isActive = !isDisabled && seatConfig?.isActive !== false;
-                const seatType = (seatConfig?.seatType || 'standard').toLowerCase();
-                const side = computeSeatSide('main', s);
-
-                const pricingRecord = event.seatPricing.find(
-                    (p: any) => String(p.seatType).toLowerCase() === seatType
-                );
-
-                allSeats.push({
-                    row: rowLabel,
-                    seatNumber: s,
-                    section: 'main',
-                    seatType,
-                    isActive,
-                    isBooked: bookedSeatsSet.has(seatKey),
-                    isPending: pendingSeatsSet.has(seatKey) || heldSeatsSet.has(seatKey),
-                    isPaymentSubmitted: paymentSubmittedSeatsSet.has(seatKey),
-                    price: pricingRecord ? pricingRecord.price : (event.ticketPrice || 0),
-                    // Preserve any custom label from the theater config, otherwise enrich with side info
-                    seatLabel: seatConfig?.seatLabel || `${rowLabel}${s} - ${side}`,
-                    side,
-                });
-            }
+        const sections: Array<['main' | 'balcony', any]> = [['main', theater.layout.mainFloor]];
+        if (theater.layout.hasBalcony && theater.layout.balcony?.rows > 0) {
+            sections.push(['balcony', theater.layout.balcony]);
         }
 
-        // Balcony
-        if (theater.layout.hasBalcony && theater.layout.balcony.rows > 0) {
-            const balcRows = theater.layout.balcony.rows;
-            const balcRowLabels = theater.layout.balcony.rowLabels || [];
-            for (let r = 0; r < balcRows; r++) {
-                const rowLabel = balcRowLabels[r] || `BALC-${String.fromCharCode(65 + r)}`;
-                for (let s = 1; s <= theater.layout.balcony.seatsPerRow; s++) {
-                    const seatKey = `balcony-${rowLabel}-${s}`;
+        // Rows come from the same labels that hold and booking validation accept.
+        for (const [section, floor] of sections) {
+            for (const rowLabel of this.getRowLabels(floor, section)) {
+                for (let s = 1; s <= Number(floor?.seatsPerRow || 0); s++) {
+                    const seatKey = `${section}-${rowLabel}-${s}`;
                     if (removedSeatsSet.has(seatKey)) continue;
 
-                    const seatConfig = mergedSeatConfig.find(
-                        (sc: any) =>
-                            String(sc.row).trim().toLowerCase() === String(rowLabel).trim().toLowerCase() &&
-                            Number(sc.seatNumber) === Number(s) &&
-                            (String(sc.section || 'main').toLowerCase()) === 'balcony',
-                    );
-                    const isDisabled = disabledSeatsSet.has(seatKey);
-                    const isActive = !isDisabled && seatConfig?.isActive !== false;
-                    const seatType = (seatConfig?.seatType || 'standard').toLowerCase();
-                    const side = computeSeatSide('balcony', s);
-
-                    const pricingRecord = event.seatPricing.find(
-                        (p: any) => String(p.seatType).toLowerCase() === seatType
-                    );
+                    const seatConfig = this.findSeatConfig(config, section, rowLabel, s);
+                    const described = this.describeSeat(event, theater, config, { section, row: rowLabel, seatNumber: s });
 
                     allSeats.push({
                         row: rowLabel,
                         seatNumber: s,
-                        section: 'balcony',
-                        seatType,
-                        isActive,
+                        section,
+                        seatType: described.seatType,
+                        isActive: !disabledSeatsSet.has(seatKey) && this.isSeatConfigActive(seatConfig),
                         isBooked: bookedSeatsSet.has(seatKey),
                         isPending: pendingSeatsSet.has(seatKey) || heldSeatsSet.has(seatKey),
                         isPaymentSubmitted: paymentSubmittedSeatsSet.has(seatKey),
-                        price: pricingRecord ? pricingRecord.price : (event.ticketPrice || 0),
-                        seatLabel: seatConfig?.seatLabel || `${rowLabel}${s} - ${side}`,
-                        side,
+                        price: described.price,
+                        seatLabel: described.seatLabel,
+                        side: getSeatSide(theater.layout, section, s),
                     });
                 }
             }
@@ -1424,9 +1685,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         const requestedKeys = new Set(seatKeys);
         const seatsToRemove = cancelAll
             ? booking.selectedSeats
-            : booking.selectedSeats.filter((s: any) =>
-                requestedKeys.has(`${s.section}-${s.row}-${s.seatNumber}`),
-            );
+            : booking.selectedSeats.filter((s: any) => requestedKeys.has(seatKeyOf(s)));
 
         if (seatsToRemove.length === 0) {
             throw new BadRequestException('No matching seats found to cancel');
@@ -1437,36 +1696,42 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             return { message: 'All seats cancelled. Booking removed.' };
         }
 
-        const seatKeysToRemove = new Set(
-            seatsToRemove.map((s: any) => `${s.section}-${s.row}-${s.seatNumber}`),
-        );
-
+        const seatKeysToRemove = new Set(seatsToRemove.map(seatKeyOf));
         const remainingSeats = booking.selectedSeats.filter(
-            (s: any) => !seatKeysToRemove.has(`${s.section}-${s.row}-${s.seatNumber}`),
+            (s: any) => !seatKeysToRemove.has(seatKeyOf(s)),
         );
-
         const removedPrice = seatsToRemove.reduce((sum: number, s: any) => sum + (s.price || 0), 0);
 
-        // Release the removed seats from the event
-        for (const seat of seatsToRemove) {
-            await this.eventModel.findByIdAndUpdate(booking.eventId, {
-                $pull: {
-                    bookedSeats: {
-                        row: (seat as any).row,
-                        seatNumber: (seat as any).seatNumber,
-                        section: (seat as any).section,
-                        bookingId: booking._id,
-                    },
-                },
-                $inc: { remainingTickets: 1 },
-            });
+        // Applies only if the booking still has the seats this decision was based on.
+        const savedBooking = await this.bookingModel.findOneAndUpdate(
+            { _id: booking._id, status: 'pending', numberOfTickets: booking.numberOfTickets } as any,
+            { $set: {
+                selectedSeats: remainingSeats,
+                numberOfTickets: remainingSeats.length,
+                totalPrice: booking.totalPrice - removedPrice,
+            } } as any,
+            { returnDocument: 'after' },
+        ).exec();
+        if (!savedBooking) {
+            throw this.bookingChangedError();
         }
 
-        // Update booking
-        booking.selectedSeats = remainingSeats as any;
-        booking.numberOfTickets = remainingSeats.length;
-        booking.totalPrice = booking.totalPrice - removedPrice;
-        const savedBooking = await booking.save();
+        await this.releaseBookingSeats(booking.eventId, booking._id, seatsToRemove);
+
+        if (savedBooking.cancellationRequest?.status === 'pending') {
+            for (const seat of seatsToRemove) {
+                await this.bookingModel.updateOne(
+                    { _id: booking._id, 'cancellationRequest.status': 'pending' } as any,
+                    { $pull: { 'cancellationRequest.seatsToCancel': {
+                        row: seat.row, seatNumber: seat.seatNumber, section: seat.section || 'main',
+                    } } } as any,
+                ).exec();
+            }
+            await this.bookingModel.updateOne(
+                { _id: booking._id, 'cancellationRequest.status': 'pending', 'cancellationRequest.seatsToCancel': { $size: 0 } } as any,
+                { $set: { cancellationRequest: emptyCancellationRequest() } } as any,
+            ).exec();
+        }
 
         return {
             message: `${seatsToRemove.length} seat(s) cancelled successfully`,
@@ -1476,6 +1741,7 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
 
     /**
      * Request cancellation for a confirmed booking (user side).
+     * Seated bookings can cancel individual seats; general admission is cancelled as a whole.
      */
     async requestCancellation(
         bookingId: string,
@@ -1503,79 +1769,92 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
         if (!event) {
             throw new NotFoundException('Event not found');
         }
-        if (event.cancellationDeadline && event.cancellationDeadline <= new Date()) {
+        if (event.cancellationDeadline && effectiveCancellationDeadline(event.cancellationDeadline) <= new Date()) {
             throw new BadRequestException('The cancellation deadline has passed');
         }
 
         // Filter out already-scanned seats
         const scannedTickets = await this.ticketsService.getScannedSeatsForBooking(bookingId);
-        const scannedKeys = new Set(
-            scannedTickets.map((t: any) => `${t.section}-${t.seatRow}-${t.seatNumber}`),
-        );
+        const existing = booking.cancellationRequest?.status === 'pending'
+            ? booking.cancellationRequest
+            : null;
 
-        const candidates = cancelAll
-            ? booking.selectedSeats.map((s: any) => ({
-                row: s.row,
-                seatNumber: s.seatNumber,
-                section: s.section || 'main',
-            }))
-            : seatKeys.map((key) => {
-                const matchingSeat = (booking.selectedSeats as any[]).find(
-                    (s: any) => `${s.section || 'main'}-${s.row}-${s.seatNumber}` === key,
-                );
-                return matchingSeat && {
-                    section: matchingSeat.section || 'main',
-                    row: matchingSeat.row,
-                    seatNumber: matchingSeat.seatNumber,
-                };
-            });
-        const uniqueSeats = new Map<string, any>();
-        for (const candidate of candidates) {
-            if (candidate) uniqueSeats.set(`${candidate.section}-${candidate.row}-${candidate.seatNumber}`, candidate);
-        }
-        const newSeatsToCancel = [...uniqueSeats.values()].filter(
-            (s: any) => !scannedKeys.has(`${s.section}-${s.row}-${s.seatNumber}`),
-        );
-
-        if (newSeatsToCancel.length === 0) {
-            throw new BadRequestException('All selected seats have already been scanned and cannot be cancelled');
-        }
-
-        // If a request is already pending, merge new seats into it
-        if (booking.cancellationRequest?.status === 'pending') {
-            const existingKeys = new Set(
-                (booking.cancellationRequest.seatsToCancel || []).map(
-                    (s: any) => `${s.section}-${s.row}-${s.seatNumber}`,
-                ),
+        let request: Record<string, unknown>;
+        if (!booking.hasTheaterSeating) {
+            if (scannedTickets.length > 0) {
+                throw new BadRequestException('Tickets from this booking have already been scanned and it cannot be cancelled');
+            }
+            request = {
+                status: 'pending',
+                requestedAt: existing?.requestedAt || new Date(),
+                reason: reason || existing?.reason || '',
+                seatsToCancel: [],
+                cancelAll: true,
+            };
+        } else {
+            const scannedKeys = new Set(
+                scannedTickets.map((t: any) => `${t.section}-${t.seatRow}-${t.seatNumber}`),
             );
-            const merged = [...(booking.cancellationRequest.seatsToCancel || [])];
-            for (const seat of newSeatsToCancel) {
-                const key = `${seat.section}-${seat.row}-${seat.seatNumber}`;
-                if (!existingKeys.has(key)) {
-                    merged.push(seat);
-                    existingKeys.add(key);
+            const candidates: any[] = cancelAll
+                ? booking.selectedSeats
+                : seatKeys.map((key) => booking.selectedSeats.find((s: any) => seatKeyOf(s) === key));
+            const uniqueSeats = new Map<string, SeatRef>();
+            for (const candidate of candidates) {
+                if (candidate) {
+                    uniqueSeats.set(seatKeyOf(candidate), {
+                        section: (candidate.section || 'main') as SeatRef['section'],
+                        row: candidate.row,
+                        seatNumber: candidate.seatNumber,
+                    });
                 }
             }
-            const isCancelAll = merged.length === booking.selectedSeats.length;
-            booking.cancellationRequest = {
+            const newSeatsToCancel = [...uniqueSeats.values()].filter(
+                (s) => !scannedKeys.has(seatKeyOf(s)),
+            );
+
+            if (newSeatsToCancel.length === 0) {
+                throw new BadRequestException('All selected seats have already been scanned and cannot be cancelled');
+            }
+
+            // If a request is already pending, merge new seats into it
+            const merged: any[] = [...(existing?.seatsToCancel || [])];
+            const mergedKeys = new Set(merged.map(seatKeyOf));
+            for (const seat of newSeatsToCancel) {
+                if (!mergedKeys.has(seatKeyOf(seat))) {
+                    merged.push(seat);
+                    mergedKeys.add(seatKeyOf(seat));
+                }
+            }
+            request = {
                 status: 'pending',
-                requestedAt: booking.cancellationRequest.requestedAt,
-                reason: reason || booking.cancellationRequest.reason || '',
-                seatsToCancel: merged as any,
-                cancelAll: isCancelAll,
-            } as any;
-            return booking.save();
+                requestedAt: existing?.requestedAt || new Date(),
+                reason: reason || existing?.reason || '',
+                seatsToCancel: merged,
+                cancelAll: merged.length === booking.selectedSeats.length,
+            };
         }
 
-        booking.cancellationRequest = {
-            status: 'pending',
-            requestedAt: new Date(),
-            reason: reason || '',
-            seatsToCancel: newSeatsToCancel as any,
-            cancelAll: newSeatsToCancel.length === booking.selectedSeats.length,
-        } as any;
-
-        return booking.save();
+        // Applies only if neither the booking nor its request changed since they were read.
+        const existingSeatCount = existing?.seatsToCancel?.length || 0;
+        const updated = await this.bookingModel.findOneAndUpdate(
+            {
+                _id: booking._id,
+                status: booking.status,
+                numberOfTickets: booking.numberOfTickets,
+                ...(existing
+                    ? {
+                        'cancellationRequest.status': 'pending',
+                        ...(existingSeatCount > 0 ? { 'cancellationRequest.seatsToCancel': { $size: existingSeatCount } } : {}),
+                    }
+                    : { 'cancellationRequest.status': { $ne: 'pending' } }),
+            } as any,
+            { $set: { cancellationRequest: request } } as any,
+            { returnDocument: 'after' },
+        ).exec();
+        if (!updated) {
+            throw this.bookingChangedError();
+        }
+        return updated;
     }
 
     /**
@@ -1611,124 +1890,117 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             throw new NotFoundException('Event not found');
         }
 
-        const isAdmin = user.role === 'System Admin';
-        const isOrganizer = event.organizerId.toString() === user._id.toString();
-        if (!isAdmin && !isOrganizer) {
+        if (!this.isAdmin(user) && !this.isManagingOrganizer(event, user)) {
             throw new ForbiddenException('Only the event organizer or an admin can approve cancellations');
         }
 
-        if (booking.cancellationRequest?.status !== 'pending') {
+        if (!['pending', 'confirmed'].includes(booking.status)) {
+            throw new BadRequestException(`Cannot approve a cancellation for a ${booking.status} booking`);
+        }
+        const request = booking.cancellationRequest;
+        if (request?.status !== 'pending') {
             throw new BadRequestException('No pending cancellation request found');
         }
 
-        const requestedSeats = booking.cancellationRequest.seatsToCancel || [];
-        const requestedKeys = new Set(requestedSeats.map((s: any) => `${s.section}-${s.row}-${s.seatNumber}`));
-        const seatsToCancel = booking.selectedSeats.filter(
-            (seat: any) => requestedKeys.has(`${seat.section || 'main'}-${seat.row}-${seat.seatNumber}`),
-        );
-        if (seatsToCancel.length === 0) {
-            throw new BadRequestException('No valid seats found in the cancellation request');
+        const scannedTickets = await this.ticketsService.getScannedSeatsForBooking(bookingId);
+        const requestedSeats = request.seatsToCancel || [];
+        // Applies only if neither the booking nor its request changed since they were read.
+        const claimFilter = {
+            _id: booking._id,
+            status: booking.status,
+            numberOfTickets: booking.numberOfTickets,
+            'cancellationRequest.status': 'pending',
+            ...(requestedSeats.length > 0 ? { 'cancellationRequest.seatsToCancel': { $size: requestedSeats.length } } : {}),
+        };
+
+        let seatsToCancel: any[] = [];
+        let cancelAll = true;
+        if (booking.hasTheaterSeating) {
+            const requestedKeys = new Set(requestedSeats.map(seatKeyOf));
+            const scannedKeys = new Set(
+                scannedTickets.map((t: any) => `${t.section}-${t.seatRow}-${t.seatNumber}`),
+            );
+            seatsToCancel = booking.selectedSeats.filter(
+                (seat: any) => requestedKeys.has(seatKeyOf(seat)) && !scannedKeys.has(seatKeyOf(seat)),
+            );
+            if (seatsToCancel.length === 0) {
+                throw new BadRequestException('No valid seats found in the cancellation request');
+            }
+            cancelAll = seatsToCancel.length === booking.selectedSeats.length;
+        } else if (scannedTickets.length > 0) {
+            throw new BadRequestException('Tickets from this booking have already been scanned and it cannot be cancelled');
         }
-        const cancelAll = seatsToCancel.length === booking.selectedSeats.length;
+
+        const approvedRequest = {
+            status: 'approved',
+            requestedAt: request.requestedAt,
+            reason: request.reason,
+            seatsToCancel,
+            cancelAll,
+        };
 
         if (cancelAll) {
-            // Cancel entire booking: free all seats
-            if (booking.hasTheaterSeating && booking.selectedSeats?.length > 0) {
-                await this.eventModel.findByIdAndUpdate(booking.eventId, {
-                    $pull: { bookedSeats: { bookingId: booking._id } },
-                    $inc: { remainingTickets: booking.numberOfTickets },
-                });
-            } else {
-                await this.eventModel.findByIdAndUpdate(booking.eventId, {
-                    $inc: { remainingTickets: booking.numberOfTickets },
-                });
+            const canceled = await this.bookingModel.findOneAndUpdate(
+                claimFilter as any,
+                {
+                    $set: { status: 'canceled', cancellationRequest: approvedRequest },
+                    $push: { cancellationHistory: approvedRequest },
+                } as any,
+                { returnDocument: 'after' },
+            ).exec();
+            if (!canceled) {
+                throw this.bookingChangedError();
             }
 
-            // Delete tickets for this booking
+            await this.releaseBookingCapacity(canceled);
             try {
-                await this.ticketsService.deleteTicketsForBooking(bookingId);
+                await this.ticketsService.deleteUnscannedTicketsForBooking(bookingId);
             } catch (err) {
                 this.logger.error(`Error deleting tickets for booking ${bookingId}:`, err);
             }
-
-            booking.status = 'canceled';
-            const approvedRequest = {
-                status: 'approved',
-                requestedAt: booking.cancellationRequest.requestedAt,
-                reason: booking.cancellationRequest.reason,
-                seatsToCancel: seatsToCancel as any,
-                cancelAll: true,
-            } as any;
-            booking.cancellationHistory.push(approvedRequest);
-            booking.cancellationRequest = approvedRequest;
-
-            return booking.save();
+            return canceled;
         }
 
         // Partial cancellation: free only selected seats
-        const seatKeysToCancel = new Set(
-            seatsToCancel.map((s: any) => `${s.section}-${s.row}-${s.seatNumber}`),
+        const seatKeysToCancel = new Set(seatsToCancel.map(seatKeyOf));
+        const remainingSeats = booking.selectedSeats.filter(
+            (s: any) => !seatKeysToCancel.has(seatKeyOf(s)),
         );
+        const removedPrice = seatsToCancel.reduce((sum: number, s: any) => sum + (s.price || 0), 0);
 
-        for (const seat of seatsToCancel) {
-            await this.eventModel.findByIdAndUpdate(booking.eventId, {
-                $pull: {
-                    bookedSeats: {
-                        row: (seat as any).row,
-                        seatNumber: (seat as any).seatNumber,
-                        section: (seat as any).section,
-                        bookingId: booking._id,
-                    },
+        const updated = await this.bookingModel.findOneAndUpdate(
+            claimFilter as any,
+            {
+                $set: {
+                    selectedSeats: remainingSeats,
+                    numberOfTickets: remainingSeats.length,
+                    totalPrice: booking.totalPrice - removedPrice,
+                    // Reset to 'none' so the user can request cancellation for remaining seats
+                    cancellationRequest: emptyCancellationRequest(),
                 },
-                $inc: { remainingTickets: 1 },
-            });
+                $push: { cancellationHistory: approvedRequest },
+            } as any,
+            { returnDocument: 'after' },
+        ).exec();
+        if (!updated) {
+            throw this.bookingChangedError();
         }
 
-        // Delete tickets for the cancelled seats
+        await this.releaseBookingSeats(booking.eventId, booking._id, seatsToCancel);
         try {
             await this.ticketsService.deleteTicketsForSeats(
                 bookingId,
                 seatsToCancel.map((s: any) => ({
                     row: s.row,
                     seatNumber: s.seatNumber,
-                    section: s.section,
+                    section: s.section || 'main',
                 })),
             );
         } catch (err) {
             this.logger.error(`Error deleting tickets for partial cancellation of booking ${bookingId}:`, err);
         }
 
-        const removedPrice = booking.selectedSeats
-            .filter((s: any) => seatKeysToCancel.has(`${s.section}-${s.row}-${s.seatNumber}`))
-            .reduce((sum: number, s: any) => sum + (s.price || 0), 0);
-
-        const remainingSeats = booking.selectedSeats.filter(
-            (s: any) => !seatKeysToCancel.has(`${s.section}-${s.row}-${s.seatNumber}`),
-        );
-
-        booking.selectedSeats = remainingSeats as any;
-        booking.numberOfTickets = remainingSeats.length;
-        booking.totalPrice = booking.totalPrice - removedPrice;
-
-        const approvedPartial = {
-            status: 'approved',
-            requestedAt: booking.cancellationRequest.requestedAt,
-            reason: booking.cancellationRequest.reason,
-            seatsToCancel: seatsToCancel as any,
-            cancelAll: false,
-        } as any;
-        booking.cancellationHistory.push(approvedPartial);
-
-        // Reset to 'none' so the user can request cancellation for remaining seats
-        booking.cancellationRequest = {
-            status: 'none',
-            requestedAt: null,
-            reason: '',
-            seatsToCancel: [],
-            cancelAll: false,
-        } as any;
-
-        return booking.save();
+        return updated;
     }
 
     /**
@@ -1745,34 +2017,33 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
             throw new NotFoundException('Event not found');
         }
 
-        const isAdmin = user.role === 'System Admin';
-        const isOrganizer = event.organizerId.toString() === user._id.toString();
-        if (!isAdmin && !isOrganizer) {
+        if (!this.isAdmin(user) && !this.isManagingOrganizer(event, user)) {
             throw new ForbiddenException('Only the event organizer or an admin can reject cancellations');
         }
 
-        if (booking.cancellationRequest?.status !== 'pending') {
+        const request = booking.cancellationRequest;
+        if (request?.status !== 'pending') {
             throw new BadRequestException('No pending cancellation request found');
         }
 
-        const rejectedRequest = {
-            status: 'rejected',
-            requestedAt: booking.cancellationRequest.requestedAt,
-            reason: booking.cancellationRequest.reason,
-            seatsToCancel: booking.cancellationRequest.seatsToCancel as any,
-            cancelAll: booking.cancellationRequest.cancelAll,
-        } as any;
-        booking.cancellationHistory.push(rejectedRequest);
-
-        // Reset to 'none' so the user can request cancellation for remaining seats
-        booking.cancellationRequest = {
-            status: 'none',
-            requestedAt: null,
-            reason: '',
-            seatsToCancel: [],
-            cancelAll: false,
-        } as any;
-
-        return booking.save();
+        const updated = await this.bookingModel.findOneAndUpdate(
+            { _id: booking._id, 'cancellationRequest.status': 'pending' } as any,
+            {
+                // Reset to 'none' so the user can request cancellation for remaining seats
+                $set: { cancellationRequest: emptyCancellationRequest() },
+                $push: { cancellationHistory: {
+                    status: 'rejected',
+                    requestedAt: request.requestedAt,
+                    reason: request.reason,
+                    seatsToCancel: request.seatsToCancel,
+                    cancelAll: request.cancelAll,
+                } },
+            } as any,
+            { returnDocument: 'after' },
+        ).exec();
+        if (!updated) {
+            throw this.bookingChangedError();
+        }
+        return updated;
     }
 }

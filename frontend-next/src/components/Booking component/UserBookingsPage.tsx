@@ -11,6 +11,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { FiCalendar, FiMapPin, FiClock, FiTrash2, FiEye, FiAlertCircle, FiCheckCircle, FiUploadCloud, FiGrid, FiCopy, FiRotateCcw, FiExternalLink } from 'react-icons/fi';
 import { toast } from 'react-toastify';
 import { useLanguage } from '@/contexts/LanguageContext';
+import { formatCountdown, secondsUntil, toClientDeadline } from '@/utils/countdown';
 import './UserBookingPage.css';
 
 interface Booking {
@@ -23,6 +24,8 @@ interface Booking {
     selectedSeats?: { section: string; row: string; seatNumber: number; seatType?: string; price?: number; seatLabel?: string; attendeeFirstName?: string; attendeeLastName?: string; attendeePhone?: string }[];
     createdAt: string;
     pendingExpiresAt?: string;
+    /** Time left to pay, measured by the server; null when no deadline is running. */
+    pendingRemainingMs?: number | null;
     isReceiptUploaded?: boolean;
     instapayReceipt?: string;
     hasTheaterSeating?: boolean;
@@ -82,6 +85,8 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
     const [scannedSeatKeys, setScannedSeatKeys] = useState<Set<string>>(new Set());
 
     const [timers, setTimers] = useState<Record<string, string>>({});
+    // Payment deadlines on this device's clock, fixed when the list was fetched.
+    const [deadlines, setDeadlines] = useState<Record<string, number>>({});
 
     useEffect(() => {
         fetchBookings();
@@ -103,18 +108,14 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
     useEffect(() => {
         const updateTimers = () => {
             const newTimers: Record<string, string> = {};
-            const now = new Date().getTime();
+            const now = Date.now();
             const expiredIds: string[] = [];
 
             bookings.forEach(booking => {
-                if (booking.status === 'pending' && booking.pendingExpiresAt) {
-                    const expires = new Date(booking.pendingExpiresAt).getTime();
-                    const distance = expires - now;
-
-                    if (distance > 0) {
-                        const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
-                        const seconds = Math.floor((distance % (1000 * 60)) / 1000);
-                        newTimers[booking._id] = `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
+                const deadline = deadlines[booking._id];
+                if (booking.status === 'pending' && deadline !== undefined) {
+                    if (deadline > now) {
+                        newTimers[booking._id] = formatCountdown(secondsUntil(deadline, now));
                     } else {
                         newTimers[booking._id] = 'Expired';
                         expiredIds.push(booking._id);
@@ -136,7 +137,7 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
         const interval = setInterval(updateTimers, 1000);
         return () => clearInterval(interval);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [bookings.length]);
+    }, [bookings.length, deadlines]);
 
     const fetchBookings = async () => {
         try {
@@ -202,7 +203,14 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
                 return isPrevious ? isExpired : !isExpired;
             });
 
+            const nextDeadlines: Record<string, number> = {};
+            relevantBookings.forEach(booking => {
+                const deadline = toClientDeadline(booking.pendingRemainingMs, booking.pendingExpiresAt);
+                if (deadline !== null) nextDeadlines[booking._id] = deadline;
+            });
+
             setEventDetails(events);
+            setDeadlines(nextDeadlines);
             setBookings(relevantBookings);
         } catch (err: any) {
             console.error("Error fetching bookings:", err);
@@ -261,6 +269,42 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
         }
         setRequestCancelBookingId(bookingId);
         setShowRequestCancelModal(true);
+    };
+
+    const renderGeneralAdmissionCancellation = (booking: Booking, isPastDeadline: boolean) => {
+        if (booking.status !== 'confirmed' || booking.hasTheaterSeating || isPrevious) return null;
+        const requestStatus = booking.cancellationRequest?.status;
+        if (requestStatus === 'pending') {
+            return (
+                <span style={{
+                    display: 'flex', alignItems: 'center', gap: '6px',
+                    padding: '0.5rem 1rem', borderRadius: '8px',
+                    background: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24',
+                    border: '1px solid rgba(245, 158, 11, 0.3)',
+                    fontSize: '0.85rem', fontWeight: 600,
+                }}>
+                    <FiClock size={14} /> {t('booking.cancellationPending')}
+                </span>
+            );
+        }
+        if (requestStatus === 'approved') return null;
+        if (isPastDeadline) {
+            return <span style={{ fontSize: '0.85rem', color: '#ef4444', fontStyle: 'italic', padding: '0.5rem 0' }}>{t('booking.deadlinePassed')}</span>;
+        }
+        return (
+            <button
+                onClick={() => handleRequestCancellationClick(booking._id)}
+                style={{
+                    display: 'flex', alignItems: 'center', gap: '6px',
+                    padding: '0.5rem 1rem', borderRadius: '8px',
+                    background: 'rgba(245, 158, 11, 0.1)', color: '#fbbf24',
+                    border: '1px solid rgba(245, 158, 11, 0.3)', cursor: 'pointer',
+                    fontSize: '0.85rem', fontWeight: 500, transition: 'all 0.2s'
+                }}
+            >
+                <FiRotateCcw size={14} /> {t('booking.requestCancellation')}
+            </button>
+        );
     };
 
     const handleRequestCancellationConfirm = async (seatKeys: string[], cancelAll: boolean, reason: string) => {
@@ -889,6 +933,7 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
                                                 })()}
                                             </>
                                         )}
+                                        {renderGeneralAdmissionCancellation(booking, isPastCancellationDeadline)}
                                     </div>
                                 </motion.div>
                             );
@@ -950,6 +995,7 @@ const UserBookingsPage: React.FC<UserBookingsPageProps> = ({ isPrevious = false 
                         onClose={() => { setShowRequestCancelModal(false); setRequestCancelBookingId(null); }}
                         onConfirm={handleRequestCancellationConfirm}
                         seats={availableSeats}
+                        wholeBooking={booking ? !booking.hasTheaterSeating : false}
                         isLoading={requestCancelLoading}
                         isRTL={isRTL}
                     />

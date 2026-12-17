@@ -1,4 +1,4 @@
-import { IsIn, IsMongoId, IsOptional, IsString, Length } from 'class-validator';
+import { IsIn, IsMongoId, IsOptional, IsString, Length, MaxLength } from 'class-validator';
 
 export class ScanTicketDto {
   @IsString()
@@ -11,4 +11,10 @@ export class ScanTicketDto {
 
   @IsIn(['main', 'balcony'])
   section: 'main' | 'balcony';
+
+  // Identifies one decoded QR, so a retry of the same request gets the original answer.
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  requestId?: string;
 }

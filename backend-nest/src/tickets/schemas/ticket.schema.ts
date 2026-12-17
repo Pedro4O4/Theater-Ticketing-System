@@ -58,6 +58,10 @@ export class Ticket {
 
   @Prop({ type: Types.ObjectId, ref: 'User', default: null })
   scannedBy: Types.ObjectId | null;
+
+  // Client-generated id of the scan request that claimed this ticket.
+  @Prop({ select: false })
+  scanRequestId?: string;
 }
 
 export const TicketSchema = SchemaFactory.createForClass(Ticket);

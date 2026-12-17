@@ -12,6 +12,9 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { useInView } from 'react-intersection-observer';
 import api from '@/services/api';
 
+/** Delays before each retry of a failed seat-count request. */
+const SEAT_RETRY_DELAYS_MS = [1000, 3000, 9000];
+
 interface EventCardProps {
     event: Event;
     index?: number;
@@ -38,26 +41,41 @@ const EventCard: React.FC<EventCardProps> = ({ event, index = 0, bookingBlocked 
     // Support both _id (MongoDB) and id (Standard)
     const eventId = event._id || (event as any).id;
 
-    // Fetch seat data when theater event comes into view
+    // Fetch seat data when theater event comes into view. A failed request is
+    // retried a few times with growing delays; after that the card keeps
+    // showing the plain ticket badge.
     React.useEffect(() => {
-        if (inView && event.hasTheaterSeating && !seatData && !seatLoading) {
-            const fetchSeatData = async () => {
-                try {
-                    setSeatLoading(true);
-                    const response = await api.get<any>(`/booking/event/${eventId}/seats`);
-                    const data = response.data.success ? response.data.data : response.data;
-                    if (data) {
-                        setSeatData(data);
-                    }
-                } catch (err) {
-                    console.error('Error fetching card seat data:', err);
-                } finally {
-                    setSeatLoading(false);
+        if (!inView || !event.hasTheaterSeating) return;
+
+        let cancelled = false;
+        let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+        const fetchSeatData = async (attempt: number) => {
+            setSeatLoading(true);
+            try {
+                const response = await api.get<any>(`/booking/event/${eventId}/seats`);
+                if (cancelled) return;
+                const data = response.data.success ? response.data.data : response.data;
+                if (data) {
+                    setSeatData(data);
                 }
-            };
-            fetchSeatData();
-        }
-    }, [inView, event.hasTheaterSeating, eventId, seatData, seatLoading]);
+            } catch (err) {
+                if (cancelled) return;
+                console.error('Error fetching card seat data:', err);
+                const delay = SEAT_RETRY_DELAYS_MS[attempt];
+                if (delay !== undefined) {
+                    retryTimer = setTimeout(() => fetchSeatData(attempt + 1), delay);
+                }
+            }
+            if (!cancelled) setSeatLoading(false);
+        };
+        fetchSeatData(0);
+
+        return () => {
+            cancelled = true;
+            clearTimeout(retryTimer);
+        };
+    }, [inView, event.hasTheaterSeating, eventId]);
 
     const seatCounts = React.useMemo(() => {
         if (!seatData || !seatData.seats) return null;

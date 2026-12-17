@@ -17,6 +17,7 @@ import { SeatAuditModule } from './seat-audit/seat-audit.module';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { validateEnvironment } from './config/environment';
+import { throttlerOptions } from './config/throttling';
 
 @Module({
   imports: [
@@ -25,7 +26,10 @@ import { validateEnvironment } from './config/environment';
       envFilePath: path.resolve(__dirname, '..', '.env'),
       validate: validateEnvironment,
     }),
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 600 }]),
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: throttlerOptions,
+    }),
     MongooseModule.forRootAsync({
       imports: [ConfigModule],
       useFactory: async (configService: ConfigService) => ({

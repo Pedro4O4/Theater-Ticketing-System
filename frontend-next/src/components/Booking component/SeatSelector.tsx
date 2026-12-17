@@ -27,7 +27,27 @@ interface SeatSelectorProps {
     highlightedSeats?: { row: string; seatNumber: number; section: string }[];
     isRTL?: boolean;
     initialSeatsData?: any;
+    /**
+     * Controlled selection. When provided, the parent owns the selection and
+     * `onSeatsSelected` is called with the requested next selection on each click.
+     */
+    selectedSeats?: Seat[];
+    /** Seats held by the current user: the API reports them as pending, but not to this user. */
+    ownSeats?: { row: string; seatNumber: number; section: string }[];
+    /** Changing this value refetches availability immediately. */
+    refreshKey?: number;
+    /** Temporarily blocks seat changes. */
+    disabled?: boolean;
 }
+
+const slotKey = (seat: { section?: string; row: string; seatNumber: number }) =>
+    `${seat.section}-${seat.row}-${seat.seatNumber}`;
+
+// Below this scale a 32px seat renders under 28px, which is hard to hit with a finger.
+const COMFORTABLE_SCALE = 0.875;
+const FIRST_ZOOM_SCALE = 0.95;
+const MAX_ZOOM_SCALE = 1.6;
+const ZOOM_STEP = 1.3;
 
 const SeatSelector: React.FC<SeatSelectorProps> = ({
     eventId,
@@ -36,17 +56,52 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
     readOnly = false,
     highlightedSeats = [],
     isRTL = false,
-    initialSeatsData
+    initialSeatsData,
+    selectedSeats: controlledSeats,
+    ownSeats,
+    refreshKey = 0,
+    disabled = false,
 }) => {
     const [loading, setLoading] = useState(!initialSeatsData);
     const [error, setError] = useState<string | null>(null);
     const [theaterData, setTheaterData] = useState<Theater | null>(initialSeatsData?.theater || null);
     const [seats, setSeats] = useState<Seat[]>(initialSeatsData?.seats || []);
     const [seatPricing, setSeatPricing] = useState<SeatPricing[]>(initialSeatsData?.seatPricing || []);
-    const [selectedSeats, setSelectedSeats] = useState<Seat[]>([]);
+    const [internalSeats, setSelectedSeats] = useState<Seat[]>([]);
+    const isControlled = controlledSeats !== undefined;
+    const selectedSeats = controlledSeats ?? internalSeats;
     const [scale, setScale] = useState(1);
+    // null = the whole hall fits the screen; a number = user-chosen zoom level.
+    const [zoom, setZoom] = useState<number | null>(null);
+    const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
     const [activeSection, setActiveSection] = useState<'main' | 'balcony'>('main');
     const containerRef = React.useRef<HTMLDivElement>(null);
+    const viewportRef = React.useRef<HTMLDivElement>(null);
+
+    // Seats this user just released keep reading as free until a fetch that
+    // started after the release has answered.
+    const fetchSeq = React.useRef(0);
+    const appliedSeq = React.useRef(0);
+    const previousOwnKeys = React.useRef<Set<string>>(new Set());
+    const releasedAt = React.useRef<Map<string, number>>(new Map());
+    const [releasedKeys, setReleasedKeys] = useState<Set<string>>(new Set());
+
+    const ownKeys = useMemo(() => new Set((ownSeats ?? []).map(slotKey)), [ownSeats]);
+
+    React.useLayoutEffect(() => {
+        let changed = false;
+        previousOwnKeys.current.forEach(key => {
+            if (!ownKeys.has(key)) {
+                releasedAt.current.set(key, fetchSeq.current);
+                changed = true;
+            }
+        });
+        ownKeys.forEach(key => {
+            if (releasedAt.current.delete(key)) changed = true;
+        });
+        previousOwnKeys.current = ownKeys;
+        if (changed) setReleasedKeys(new Set(releasedAt.current.keys()));
+    }, [ownKeys]);
 
     // Seed from the page's eager request, then keep polling server authority.
     // An initial snapshot must never disable live availability updates.
@@ -60,39 +115,58 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
     }, [eventId, initialSeatsData]);
 
     // Fetch seat availability
-    useEffect(() => {
-        const fetchSeats = async (isPoll = false) => {
-            try {
-                if (!isPoll) setLoading(true);
-                const response = await api.get<any>(`/booking/event/${eventId}/seats`);
+    const fetchSeats = useCallback(async (isPoll = false) => {
+        // `loading` already starts true when there is no initial snapshot.
+        const seq = ++fetchSeq.current;
+        try {
+            const response = await api.get<any>(`/booking/event/${eventId}/seats`);
 
-                if (response.data.success) {
-                    const data = response.data.data;
-                    setTheaterData(data.theater);
-                    
-                    // Atomic update to prevent jerky UI
-                    setSeats(data.seats);
-                    setSeatPricing(data.seatPricing);
-                    // Do not leave a stale, newly unavailable seat selected in the UI.
-                    setSelectedSeats((previous) => previous.filter((selected) => {
-                        const current = data.seats.find((seat: Seat) =>
-                            seat.section === selected.section &&
-                            seat.row === selected.row &&
-                            seat.seatNumber === selected.seatNumber,
-                        );
-                        return current && !current.isBooked && !current.isPending && current.isActive;
-                    }));
-                }
-            } catch (err: any) {
-                console.error('Error fetching seats:', err);
-                if (!isPoll) setError(err.response?.data?.message || 'Failed to load seats');
-            } finally {
-                if (!isPoll) setLoading(false);
+            // An older response must not overwrite a newer one.
+            if (response.data.success && seq > appliedSeq.current) {
+                appliedSeq.current = seq;
+                const data = response.data.data;
+                setTheaterData(data.theater);
+
+                // Atomic update to prevent jerky UI
+                setSeats(data.seats);
+                setSeatPricing(data.seatPricing);
+                let releasedChanged = false;
+                releasedAt.current.forEach((releaseSeq, key) => {
+                    if (seq > releaseSeq) {
+                        releasedAt.current.delete(key);
+                        releasedChanged = true;
+                    }
+                });
+                if (releasedChanged) setReleasedKeys(new Set(releasedAt.current.keys()));
+                // Do not leave a stale, newly unavailable seat selected in the UI.
+                // A controlled selection is backed by a server hold and is reconciled by the parent.
+                setSelectedSeats((previous) => previous.filter((selected) => {
+                    const current = data.seats.find((seat: Seat) =>
+                        seat.section === selected.section &&
+                        seat.row === selected.row &&
+                        seat.seatNumber === selected.seatNumber,
+                    );
+                    return current && !current.isBooked && !current.isPending && current.isActive;
+                }));
             }
-        };
+        } catch (err: any) {
+            console.error('Error fetching seats:', err);
+            if (!isPoll) setError(err.response?.data?.message || 'Failed to load seats');
+        } finally {
+            if (!isPoll) setLoading(false);
+        }
+    }, [eventId]);
 
+    const lastRefreshKey = React.useRef(refreshKey);
+    useEffect(() => {
+        if (lastRefreshKey.current === refreshKey) return;
+        lastRefreshKey.current = refreshKey;
+        void fetchSeats(true);
+    }, [refreshKey, fetchSeats]);
+
+    useEffect(() => {
         if (!initialSeatsData) {
-            fetchSeats();
+            void Promise.resolve().then(() => fetchSeats());
         }
 
         // Implement Polling to prevent "Ghost" seats
@@ -103,7 +177,7 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
         }, 10000); // 10 seconds
 
         return () => clearInterval(pollInterval);
-    }, [eventId, initialSeatsData, readOnly]);
+    }, [fetchSeats, initialSeatsData, readOnly]);
 
     // Group seats by SECTION and ROW for easy lookup
     const seatMap = useMemo(() => {
@@ -138,7 +212,7 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
         // The backend validates against the configured labels. Re-generating labels here
         // caused valid custom layouts (and some balconies) to render as empty seats.
         const labels = Array.isArray(floor.rowLabels) && floor.rowLabels.length > 0
-            ? floor.rowLabels.map(String)
+            ? floor.rowLabels.map(String).slice(0, floor.rows)
             : generateRowLabels(floor.rows, section === 'balcony' ? 'BALC-' : '');
         const stagePos = theaterData.layout.stage?.position || 'top';
 
@@ -171,31 +245,33 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
 
     // Handle seat click
     const handleSeatClick = useCallback((seat: Seat) => {
-        if (readOnly || seat.isBooked || seat.isPending || !seat.isActive) return;
+        if (readOnly || disabled) return;
+        const key = slotKey(seat);
+        const isMine = ownKeys.has(key) || releasedKeys.has(key);
+        const isCurrentlySelected = selectedSeats.some(s => slotKey(s) === key);
+        if (!isCurrentlySelected && !isMine && (seat.isBooked || seat.isPending || !seat.isActive)) return;
 
-        setSelectedSeats(prev => {
-            const isSelected = prev.some(
-                s => s.row === seat.row &&
-                    s.seatNumber === seat.seatNumber &&
-                    s.section === seat.section
-            );
-
-            if (isSelected) {
-                return prev.filter(
-                    s => !(s.row === seat.row &&
-                        s.seatNumber === seat.seatNumber &&
-                        s.section === seat.section)
-                );
+        const toggle = (prev: Seat[]) => {
+            if (prev.some(s => slotKey(s) === key)) {
+                return prev.filter(s => slotKey(s) !== key);
             }
-            if (prev.length >= maxSeats) return prev;
+            if (prev.length >= maxSeats || !seat.isActive) return prev;
 
+            // The label comes from the API; the local form is only a fallback.
             const side = getSeatSide(seat.section as 'main' | 'balcony', seat.seatNumber);
-            const labelWithSide = `${seat.row} (${side}) ${seat.seatNumber}`;
-            const augmentedSeat = { ...seat, seatLabel: labelWithSide };
+            const seatLabel = seat.seatLabel || `${seat.row} (${side}) ${seat.seatNumber}`;
+            return [...prev, { ...seat, seatLabel }];
+        };
 
-            return [...prev, augmentedSeat];
-        });
-    }, [maxSeats, getSeatSide, readOnly]);
+        if (controlledSeats !== undefined) {
+            const next = toggle(controlledSeats);
+            if (next !== controlledSeats) {
+                onSeatsSelected?.(next, next.reduce((sum, s) => sum + (s.price || 0), 0));
+            }
+            return;
+        }
+        setSelectedSeats(toggle);
+    }, [maxSeats, getSeatSide, readOnly, disabled, ownKeys, releasedKeys, selectedSeats, controlledSeats, onSeatsSelected]);
 
     // Calculate total price
     const totalPrice = useMemo(() => {
@@ -204,10 +280,9 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
 
     // Notify parent
     useEffect(() => {
+        if (isControlled) return;
         onSeatsSelected?.(selectedSeats, totalPrice);
-    }, [selectedSeats, totalPrice, onSeatsSelected]);
-
-    const clearSelection = () => setSelectedSeats([]);
+    }, [isControlled, selectedSeats, totalPrice, onSeatsSelected]);
 
     // Auto-scale logic - Ref-based measurement matching TheaterDesigner approach
     const canvasRef = React.useRef<HTMLDivElement>(null);
@@ -218,7 +293,7 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
 
         const calculateScale = () => {
             if (!canvasRef.current) return;
-            const container = canvasRef.current.parentElement;
+            const container = containerRef.current;
             if (!container) return;
 
             window.requestAnimationFrame(() => {
@@ -227,14 +302,20 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                 // Temporarily reset scale AND make canvas absolute so it doesn't inflate parent width
                 const originalTransform = canvasRef.current.style.transform;
                 const originalPosition = canvasRef.current.style.position;
+                const originalWidth = canvasRef.current.style.width;
                 canvasRef.current.style.transform = 'scale(1)';
                 canvasRef.current.style.position = 'absolute';
+                canvasRef.current.style.width = 'max-content';
                 const canvasWidth = canvasRef.current.scrollWidth || canvasRef.current.offsetWidth;
                 const canvasHeight = canvasRef.current.scrollHeight || canvasRef.current.offsetHeight;
                 canvasRef.current.style.transform = originalTransform;
                 canvasRef.current.style.position = originalPosition;
+                canvasRef.current.style.width = originalWidth;
 
                 if (canvasWidth === 0) return;
+                setNaturalSize(previous => previous.width === canvasWidth && previous.height === canvasHeight
+                    ? previous
+                    : { width: canvasWidth, height: canvasHeight });
 
                 // On mobile, always use viewport width for initial layout, but DON'T fight zoom
                 // Use window.innerWidth instead of visualViewport to avoid shrinking when zooming in
@@ -247,9 +328,6 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                 calculatedScale = Math.max(0.3, Math.min(1, calculatedScale));
 
                 setScale(calculatedScale);
-
-                // Adjust container height to match the scaled canvas so nothing is clipped
-                container.style.height = `${Math.ceil(canvasHeight * calculatedScale) + 40}px`;
             });
         };
 
@@ -273,6 +351,41 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
     // Main floor and balcony can have different dimensions. Recalculate both
     // scale and reserved height whenever the user switches sections.
     }, [theaterData, activeSection]);
+
+    const isZoomed = zoom !== null;
+    const displayScale = zoom ?? scale;
+    const canZoom = naturalSize.width > 0 && scale < COMFORTABLE_SCALE;
+
+    // Keep the middle of the visible area in place while the zoom level changes.
+    const scrollFocus = React.useRef({ x: 0.5, y: 0 });
+    const changeZoom = (next: number | null) => {
+        const viewport = viewportRef.current;
+        if (viewport && isZoomed && viewport.scrollWidth > 0 && viewport.scrollHeight > 0) {
+            scrollFocus.current = {
+                x: (viewport.scrollLeft + viewport.clientWidth / 2) / viewport.scrollWidth,
+                y: (viewport.scrollTop + viewport.clientHeight / 2) / viewport.scrollHeight,
+            };
+        } else {
+            scrollFocus.current = { x: 0.5, y: 0 };
+        }
+        setZoom(next);
+    };
+    const zoomIn = () => changeZoom(Math.min(
+        MAX_ZOOM_SCALE,
+        zoom === null ? FIRST_ZOOM_SCALE : zoom * ZOOM_STEP,
+    ));
+    const zoomOut = () => {
+        if (zoom === null) return;
+        const next = zoom / ZOOM_STEP;
+        changeZoom(next <= Math.max(scale, COMFORTABLE_SCALE) ? null : next);
+    };
+
+    React.useLayoutEffect(() => {
+        const viewport = viewportRef.current;
+        if (!viewport || zoom === null) return;
+        viewport.scrollLeft = scrollFocus.current.x * viewport.scrollWidth - viewport.clientWidth / 2;
+        viewport.scrollTop = scrollFocus.current.y * viewport.scrollHeight - viewport.clientHeight / 2;
+    }, [zoom]);
 
     // Render single seat
     const renderSeatSlot = (section: string, rowLabel: string, seatNum: number) => {
@@ -307,10 +420,11 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                 s.seatNumber === seat.seatNumber &&
                 s.section === seat.section
         );
+        const isMine = isSelected || ownKeys.has(slotKey(seat)) || releasedKeys.has(slotKey(seat));
         const typeColors = SEAT_TYPE_COLORS[seat.seatType] || SEAT_TYPE_COLORS.standard;
         // isPending takes priority over isBooked (backend marks pending seats as booked too)
-        const isPending = seat.isPending && !isHighlighted;
-        const isConfirmedBooked = seat.isBooked && !seat.isPending && !isHighlighted;
+        const isPending = seat.isPending && !isHighlighted && !isMine;
+        const isConfirmedBooked = seat.isBooked && !seat.isPending && !isHighlighted && !isMine;
 
         // Force inline styles for booked/pending seats to ensure visibility
         const bookedStyles = isConfirmedBooked ? {
@@ -327,7 +441,7 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
             pointerEvents: 'none' as const,
         } : {};
 
-        const isSeatDisabled = isConfirmedBooked || isPending || !seat.isActive || readOnly || isHighlighted;
+        const isSeatDisabled = isConfirmedBooked || isPending || (!seat.isActive && !isSelected) || readOnly || isHighlighted || disabled;
         const seatTitle = isHighlighted
             ? (isRTL ? `مقعدك في هذا العرض ${seat.row} ${seat.seatNumber}` : `Your seat in this event ${seat.row} ${seat.seatNumber}`)
             : undefined;
@@ -489,11 +603,43 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                 )}
             </div>
 
+            {canZoom && (
+                <div className="seat-zoom-controls" role="group" aria-label={isRTL ? 'تكبير خريطة المقاعد' : 'Seat map zoom'}>
+                    <button type="button" onClick={zoomOut} disabled={!isZoomed} aria-label={isRTL ? 'تصغير' : 'Zoom out'}>
+                        <FiMinus />
+                    </button>
+                    <button type="button" onClick={zoomIn} disabled={zoom !== null && zoom >= MAX_ZOOM_SCALE} aria-label={isRTL ? 'تكبير' : 'Zoom in'}>
+                        <FiPlus />
+                    </button>
+                    <button type="button" className="seat-zoom-fit" onClick={() => changeZoom(null)} disabled={!isZoomed}>
+                        {isRTL ? 'المسرح كله' : 'Whole hall'}
+                    </button>
+                </div>
+            )}
+
             <div className="theater-frame">
-                <div className="theater-canvas-container" ref={containerRef}>
+                <div
+                    className="theater-canvas-container"
+                    ref={containerRef}
+                    style={naturalSize.height > 0
+                        // Reserve the scaled height so nothing is clipped; a zoomed map sizes itself.
+                        ? { height: isZoomed ? 'auto' : Math.ceil(naturalSize.height * scale) + 40, minHeight: isZoomed ? 0 : undefined }
+                        : undefined}
+                >
+                  <div className={`seat-map-viewport${isZoomed ? ' is-zoomed' : ''}`} ref={viewportRef}>
+                   <div
+                    className="seat-map-sizer"
+                    style={isZoomed ? {
+                        position: 'relative',
+                        width: Math.ceil(naturalSize.width * displayScale),
+                        height: Math.ceil(naturalSize.height * displayScale),
+                        margin: '0 auto',
+                    } : undefined}
+                   >
                     <div className="theater-canvas" ref={canvasRef} style={{
-                        transform: `scale(${scale})`,
-                        transformOrigin: scale < 1 ? 'top left' : 'top center'
+                        transform: `scale(${displayScale})`,
+                        transformOrigin: isZoomed || scale < 1 ? 'top left' : 'top center',
+                        ...(isZoomed ? { position: 'absolute', top: 0, left: 0, width: naturalSize.width } : {}),
                     }}>
                         <div className="theater-map-content">
                             {/* Stage at top */}
@@ -566,6 +712,8 @@ const SeatSelector: React.FC<SeatSelectorProps> = ({
                             </div>
                         </div>
                     </div>
+                   </div>
+                  </div>
                 </div>
             </div>
         </div>

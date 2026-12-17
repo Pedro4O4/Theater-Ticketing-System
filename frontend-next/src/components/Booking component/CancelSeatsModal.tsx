@@ -37,6 +37,16 @@ const CancelSeatsModal: React.FC<CancelSeatsModalProps> = ({
     const [selectedSeatKeys, setSelectedSeatKeys] = useState<Set<string>>(new Set());
     const [selectAll, setSelectAll] = useState(false);
 
+    // The modal can stay mounted while closed; each opening starts with nothing selected.
+    const [wasOpen, setWasOpen] = useState(isOpen);
+    if (wasOpen !== isOpen) {
+        setWasOpen(isOpen);
+        if (isOpen) {
+            setSelectedSeatKeys(new Set());
+            setSelectAll(false);
+        }
+    }
+
     const getSeatKey = (seat: Seat) => `${seat.section}-${seat.row}-${seat.seatNumber}`;
 
     const toggleSeat = (seat: Seat) => {
@@ -62,7 +72,7 @@ const CancelSeatsModal: React.FC<CancelSeatsModalProps> = ({
     };
 
     const handleConfirm = () => {
-        const isAll = selectedSeatKeys.size === seats.length;
+        const isAll = seats.every((seat) => selectedSeatKeys.has(getSeatKey(seat)));
         onConfirm(Array.from(selectedSeatKeys), isAll);
     };
 

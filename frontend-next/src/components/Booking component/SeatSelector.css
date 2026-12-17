@@ -134,6 +134,58 @@
     /* Smooth scrolling on iOS */
 }
 
+/* Zoomed seat map: its own two-axis scroller, so every seat can be panned to. */
+.seat-map-viewport.is-zoomed {
+    width: 100%;
+    max-height: 70vh;
+    max-height: 70dvh;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-x pan-y pinch-zoom;
+    border: 1px solid rgba(139, 92, 246, 0.25);
+    border-radius: 12px;
+}
+
+/* Row labels would cover seats while panning a scaled map. */
+.seat-selector .seat-map-viewport.is-zoomed .seat-row>.row-label {
+    position: relative;
+    left: auto;
+    right: auto;
+    background: none;
+}
+
+.seat-zoom-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    position: relative;
+    z-index: 5;
+}
+
+.seat-zoom-controls button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 12px;
+    background: rgba(139, 92, 246, 0.15);
+    border: 1px solid rgba(139, 92, 246, 0.35);
+    border-radius: 10px;
+    color: #e2e8f0;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.seat-zoom-controls button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
 .theater-rows {
     display: flex;
     flex-direction: column;

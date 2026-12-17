@@ -101,12 +101,16 @@ const AdminEventsPage = () => {
     }, [events]);
 
     const handleStatusChange = async (eventId: string, newStatus: string) => {
+        setError(null);
         try {
             await api.put(`/event/${eventId}/`, { status: newStatus });
             setEvents(events.map(event => event._id === eventId ? { ...event, status: newStatus as any } : event));
             toast.success(`Event ${newStatus === 'approved' ? 'approved' : 'declined'} successfully`);
         } catch (err: any) {
-            const errorMessage = err.response?.data?.message || err.message;
+            const serverMessage = err.response?.data?.message;
+            const errorMessage = (Array.isArray(serverMessage) ? serverMessage.join(', ') : serverMessage)
+                || err.message
+                || 'Failed to update the event status';
             toast.error(errorMessage);
             setError(errorMessage);
         }
@@ -135,6 +139,13 @@ const AdminEventsPage = () => {
                 <div className="controls-section">
                     <div className="search-box"><FiSearch /><input type="text" placeholder="Search..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} /></div>
                 </div>
+                {error && (
+                    <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: '10px', margin: '0 0 16px', padding: '12px 16px', borderRadius: '12px', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.35)', color: '#f87171' }}>
+                        <FiAlertCircle />
+                        <span style={{ flex: 1 }}>{error}</span>
+                        <button type="button" onClick={() => setError(null)} aria-label="Dismiss" style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', display: 'flex' }}><FiX /></button>
+                    </div>
+                )}
                 {loading ? <div className="loading">Loading...</div> : (
                     <div className="events-grid">
                         {filteredEvents.map(event => (
