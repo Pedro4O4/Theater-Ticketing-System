@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { FiSearch, FiArrowLeft, FiAlertCircle } from 'react-icons/fi';
 import { useLanguage } from '@/contexts/LanguageContext';
 import EventCard from '@/components/Event Components/EventCard';
+import TarallayHistoryToggle from '@/components/AdminComponent/TarallayHistoryToggle';
 import { Event } from '@/types/event';
 import '@/components/Event Components/EventList.css';
 import { ProtectedRoute } from '@/auth/ProtectedRoute';
@@ -46,6 +47,10 @@ const AdminPreviousEventsPage = () => {
         } finally {
             setLoading(false);
         }
+    };
+
+    const handleHistoryChange = (eventId: string, isInHistory: boolean) => {
+        setEvents(current => current.map(event => event._id === eventId ? { ...event, tarallayHistory: isInHistory } : event));
     };
 
     const filteredEvents = events.filter(event =>
@@ -117,6 +122,7 @@ const AdminPreviousEventsPage = () => {
                                 filteredEvents.map((event, index) => (
                                     <motion.div key={event._id} className="event-card-wrapper" variants={itemVariants}>
                                         <EventCard event={event} index={index} />
+                                        <TarallayHistoryToggle eventId={event._id} isInHistory={event.tarallayHistory === true} onChange={handleHistoryChange} />
                                     </motion.div>
                                 ))
                             ) : (

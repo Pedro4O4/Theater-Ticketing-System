@@ -34,6 +34,8 @@ export interface Event {
     theaterId?: string;
     hasTheaterSeating: boolean;
     requiresOrganizerApproval?: boolean;
+    /** Set by an admin: the play belongs to the theater team's own history shown on the homepage. */
+    tarallayHistory?: boolean;
     paymentDeadlineMinutes?: number;
     seatHoldDeadlineMinutes?: number;
     seatPricing?: SeatPricing[];

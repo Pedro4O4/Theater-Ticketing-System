@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { FiCalendar, FiUsers, FiGrid, FiSearch, FiX, FiCheck, FiXCircle, FiClock, FiEye, FiRefreshCw, FiAlertCircle, FiTrendingUp } from 'react-icons/fi';
 import { toast } from 'react-toastify';
 import EventCard from '@/components/Event Components/EventCard';
+import TarallayHistoryToggle from '@/components/AdminComponent/TarallayHistoryToggle';
 import { ProtectedRoute } from '@/auth/ProtectedRoute';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { Event } from '@/types/event';
@@ -116,6 +117,10 @@ const AdminEventsPage = () => {
         }
     };
 
+    const handleHistoryChange = (eventId: string, isInHistory: boolean) => {
+        setEvents(current => current.map(event => event._id === eventId ? { ...event, tarallayHistory: isInHistory } : event));
+    };
+
     return (
         <ProtectedRoute requiredRole="System Admin">
             <div className="admin-events-page">
@@ -157,6 +162,9 @@ const AdminEventsPage = () => {
                                     {activeFilter === 'approved' && <button className="action-btn decline" onClick={() => handleStatusChange(event._id, 'declined')}><FiXCircle /> {t('admin.revoke')}</button>}
                                     {activeFilter === 'declined' && <button className="action-btn approve" onClick={() => handleStatusChange(event._id, 'approved')}><FiCheck /> {t('admin.approve')}</button>}
                                 </div>
+                                {activeFilter === 'approved' && (
+                                    <TarallayHistoryToggle eventId={event._id} isInHistory={event.tarallayHistory === true} onChange={handleHistoryChange} />
+                                )}
                             </div>
                         ))}
                     </div>

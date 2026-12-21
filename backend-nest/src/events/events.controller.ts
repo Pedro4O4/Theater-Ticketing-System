@@ -21,7 +21,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { UserRole } from '../users/schemas/user.schema';
-import { EventFieldsDto, UpdateEventDto, VerifyDeletionDto } from './event.dto';
+import { EventFieldsDto, TarallayHistoryDto, UpdateEventDto, VerifyDeletionDto } from './event.dto';
 import { Throttle } from '@nestjs/throttler';
 
 @Controller('api/v1/event')
@@ -42,6 +42,12 @@ export class EventsController {
     @Get('approved')
     async findAllApproved() {
         const data = await this.eventsService.findAllApproved();
+        return { success: true, data };
+    }
+
+    @Get('tarallay-history')
+    async findTarallayHistory() {
+        const data = await this.eventsService.findTarallayHistory();
         return { success: true, data };
     }
 
@@ -118,6 +124,14 @@ export class EventsController {
     ) {
         // Image is expected to be sent as base64 string in updateDto.image
         const data = await this.eventsService.update(id, updateDto, req.user);
+        return { success: true, data };
+    }
+
+    @Put(':id/tarallay-history')
+    @UseGuards(JwtAuthGuard, RolesGuard)
+    @Roles(UserRole.ADMIN)
+    async setTarallayHistory(@Param('id') id: string, @Body() { tarallayHistory }: TarallayHistoryDto) {
+        const data = await this.eventsService.setTarallayHistory(id, tarallayHistory);
         return { success: true, data };
     }
 

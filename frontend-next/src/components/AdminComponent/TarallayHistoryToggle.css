@@ -1,0 +1,43 @@
+.tarallay-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 42px;
+    margin-top: 10px;
+    padding: 8px 14px;
+    border: 1px solid rgba(226, 180, 95, 0.6);
+    border-radius: var(--radius-md, 10px);
+    background: transparent;
+    color: #e2b45f;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.18s ease, color 0.18s ease, opacity 0.18s ease;
+}
+
+.tarallay-toggle:hover:not(:disabled) {
+    background: rgba(226, 180, 95, 0.14);
+}
+
+/* Already in the history: filled, so the state reads at a glance. */
+.tarallay-toggle--on {
+    background: #e2b45f;
+    border-color: #e2b45f;
+    color: #2a1218;
+}
+
+.tarallay-toggle--on:hover:not(:disabled) {
+    background: #f0c777;
+}
+
+.tarallay-toggle:disabled {
+    opacity: 0.6;
+    cursor: progress;
+}
+
+.tarallay-toggle:focus-visible {
+    outline: 3px solid #e2b45f;
+    outline-offset: 2px;
+}

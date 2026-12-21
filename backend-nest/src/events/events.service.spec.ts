@@ -15,4 +15,13 @@ describe('EventsService', () => {
       {} as Model<TheaterDocument>, {} as Model<OtpLimitDocument>);
     await expect(service.create({}, 'fixture-user', UserRole.STANDARD)).rejects.toThrow('Only organizers');
   });
+
+  it('reports a missing event for a history change with a malformed id, without a database call', async () => {
+    const eventModel = { findByIdAndUpdate: jest.fn() };
+    const service = new EventsService(eventModel as unknown as Model<EventDocument>,
+      {} as Model<BookingDocument>, {} as MailService, new ConfigService(),
+      {} as Model<TheaterDocument>, {} as Model<OtpLimitDocument>);
+    await expect(service.setTarallayHistory('not-an-id', true)).rejects.toThrow('Event not found');
+    expect(eventModel.findByIdAndUpdate).not.toHaveBeenCalled();
+  });
 });

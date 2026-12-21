@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, IsArray, IsIn, IsISO8601, IsMongoId, IsNumber, IsOptional, IsString,
+  ArrayMaxSize, IsArray, IsBoolean, IsIn, IsISO8601, IsMongoId, IsNumber, IsOptional, IsString,
   Matches, MaxLength, Min, ValidateIf, ValidateNested,
 } from 'class-validator';
 
@@ -62,6 +62,10 @@ export class UpdateEventDto extends EventFieldsDto {
   @IsOptional() @IsIn(['approved', 'pending', 'declined']) status?: string;
   @IsOptional() @IsString() @MaxLength(1000) venue?: string;
   @IsOptional() @IsString() imageUrl?: string;
+}
+
+export class TarallayHistoryDto {
+  @IsBoolean() tarallayHistory: boolean;
 }
 
 export class VerifyDeletionDto {

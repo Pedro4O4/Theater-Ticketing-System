@@ -218,7 +218,7 @@
   },
   "src/events/events.controller.spec.ts": {
     "prettier/prettier": {
-      "count": 2
+      "count": 9
     }
   },
   "src/events/events.controller.ts": {
@@ -229,7 +229,7 @@
       "count": 13
     },
     "prettier/prettier": {
-      "count": 116
+      "count": 129
     }
   },
   "src/events/events.module.ts": {
@@ -239,7 +239,7 @@
   },
   "src/events/events.service.spec.ts": {
     "prettier/prettier": {
-      "count": 4
+      "count": 8
     }
   },
   "src/events/events.service.ts": {
@@ -265,12 +265,12 @@
       "count": 1
     },
     "prettier/prettier": {
-      "count": 713
+      "count": 738
     }
   },
   "src/events/schemas/event.schema.ts": {
     "prettier/prettier": {
-      "count": 93
+      "count": 96
     }
   },
   "src/mail/mail.module.ts": {
@@ -479,6 +479,26 @@
     },
     "prettier/prettier": {
       "count": 48
+    }
+  },
+  "test/tarallay-history.integration-spec.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 7
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 33
+    },
+    "@typescript-eslint/no-unsafe-return": {
+      "count": 2
+    },
+    "@typescript-eslint/restrict-template-expressions": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 24
     }
   },
   "test/ticketing.integration-spec.ts": {
