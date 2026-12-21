@@ -226,7 +226,7 @@ const EventCard: React.FC<EventCardProps> = ({ event, index = 0, bookingBlocked 
                         </motion.div>
                     </div>
 
-                    {isSoldOut && (
+                    {isSoldOut && !isExpired && (
                         <div className="sold-out-overlay-badge">
                             <span>Sold Out</span>
                         </div>

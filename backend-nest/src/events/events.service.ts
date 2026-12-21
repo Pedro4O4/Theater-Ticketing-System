@@ -28,6 +28,21 @@ const MAX_PAYMENT_DEADLINE_MINUTES = 7 * 24 * 60;
 const DEFAULT_SEAT_HOLD_DEADLINE_MINUTES = 3;
 const MAX_SEAT_HOLD_DEADLINE_MINUTES = 24 * 60;
 
+// Public event lists swap an inline image for a cacheable URL so the list stays small.
+const IMAGE_AS_URL = {
+    $addFields: {
+        image: { $cond: [
+            { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
+            { $concat: [
+                '/api/v1/event/', { $toString: '$_id' }, '/image?v=',
+                { $toString: { $toLong: { $ifNull: ['$updatedAt', new Date(0)] } } },
+            ] },
+            '$image',
+        ] },
+    },
+};
+const HIDE_PRIVATE_FIELDS = { $project: { otp: 0, otpExpires: 0, otpAttempts: 0, bookedSeats: 0 } };
+
 type SeatPosition = { section: string; row: string; seatNumber: number };
 
 // A ledger entry with neither owner field is an organizer reservation.
@@ -127,21 +142,36 @@ export class EventsService {
     }
 
     async findAllApproved(): Promise<any[]> {
-        // Inline images are replaced by a cacheable URL so the list stays small.
         return this.eventModel.aggregate([
             { $match: { status: 'approved' } },
-            { $addFields: {
-                image: { $cond: [
-                    { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
-                    { $concat: [
-                        '/api/v1/event/', { $toString: '$_id' }, '/image?v=',
-                        { $toString: { $toLong: { $ifNull: ['$updatedAt', new Date(0)] } } },
-                    ] },
-                    '$image',
-                ] },
-            } },
-            { $project: { otp: 0, otpExpires: 0, otpAttempts: 0, bookedSeats: 0 } },
+            IMAGE_AS_URL,
+            HIDE_PRIVATE_FIELDS,
         ]).exec();
+    }
+
+    /** The theater team's own plays, newest first. */
+    async findTarallayHistory(): Promise<any[]> {
+        return this.eventModel.aggregate([
+            { $match: { status: 'approved', tarallayHistory: true } },
+            { $sort: { date: -1 } },
+            IMAGE_AS_URL,
+            HIDE_PRIVATE_FIELDS,
+        ]).exec();
+    }
+
+    /** Adds an event to the team's history or removes it. Returns only what the admin page needs. */
+    async setTarallayHistory(id: string, tarallayHistory: boolean): Promise<{ _id: string; tarallayHistory: boolean }> {
+        const event = isValidObjectId(id)
+            ? await this.eventModel
+                .findByIdAndUpdate(id, { $set: { tarallayHistory } }, { returnDocument: 'after' })
+                .select('tarallayHistory')
+                .lean()
+                .exec()
+            : null;
+        if (!event) {
+            throw new NotFoundException('Event not found');
+        }
+        return { _id: String(event._id), tarallayHistory: event.tarallayHistory };
     }
 
     /** Events whose tickets can be checked in at the door, including ones waiting for re-approval. */

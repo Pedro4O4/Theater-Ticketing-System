@@ -24,7 +24,8 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "test:integration": "jest --config ./test/jest-integration.json --runInBand",
     "test:load": "jest --config ./test/jest-load.json --runInBand",
-    "audit:seats": "node dist/seat-audit/seat-audit.cli.js"
+    "audit:seats": "node dist/seat-audit/seat-audit.cli.js",
+    "seed:tarallay": "node scripts/seed-tarallay-history.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

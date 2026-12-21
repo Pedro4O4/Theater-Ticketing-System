@@ -1,0 +1,1044 @@
+/*
+ * Homepage. Everything lives under .hp so nothing leaks into other pages.
+ * Palette is taken from the house itself: the dark stage, velvet curtain,
+ * brass marquee lamps, and the paper of the ticket.
+ */
+
+.hp {
+  --hp-stage: #140a0e;
+  --hp-stage-2: #1d0f15;
+  --hp-stage-3: #190d12;
+  --hp-velvet: #8c1c32;
+  --hp-velvet-deep: #3a0b16;
+  --hp-brass: #e2b45f;
+  --hp-ivory: #f4ecdd;
+  --hp-muted: #bcaba0;
+  --hp-paper: #efe3cc;
+  --hp-ink: #2a1218;
+  --hp-ink-soft: #6a4a50;
+  --hp-line: rgba(244, 236, 221, 0.16);
+  --hp-radius: 6px;
+  --hp-tilt: -1.6deg;
+  --hp-wrap: 72rem;
+  --hp-pad: clamp(1.25rem, 4vw, 3rem);
+
+  font-family: var(--hp-font-body), 'Segoe UI', system-ui, sans-serif;
+  background: var(--hp-stage);
+  color: var(--hp-ivory);
+  line-height: 1.7;
+  overflow-x: clip;
+}
+
+html[dir='rtl'] .hp {
+  --hp-tilt: 1.6deg;
+}
+
+/*
+ * The global stylesheet styles bare h1-h6 and p, so these reset them inside .hp.
+ * :where() keeps the reset at the lowest specificity, so the classes below can still set their own margins.
+ */
+.hp :where(h1, h2, h3) {
+  font-family: var(--hp-font-display), 'Segoe UI', serif;
+  color: inherit;
+  margin: 0;
+  letter-spacing: 0;
+}
+
+.hp :where(p) {
+  color: inherit;
+  margin: 0;
+}
+
+.hp :where(ul, ol) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hp :where(a) {
+  color: inherit;
+  text-decoration: none;
+}
+
+.hp :focus-visible {
+  outline: 3px solid var(--hp-brass);
+  outline-offset: 3px;
+}
+
+.hp .hp-ticket :focus-visible {
+  outline-color: var(--hp-velvet);
+}
+
+/* ---------- Buttons ---------- */
+
+.hp .hp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.875rem;
+  padding: 0.55rem 1.4rem;
+  border: 1px solid transparent;
+  border-radius: var(--hp-radius);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.hp .hp-btn--brass {
+  background: var(--hp-brass);
+  color: var(--hp-ink);
+}
+
+.hp .hp-btn--brass:hover {
+  background: #f0c777;
+}
+
+.hp .hp-btn--ghost {
+  border-color: rgba(244, 236, 221, 0.4);
+  color: var(--hp-ivory);
+}
+
+.hp .hp-btn--ghost:hover {
+  background: rgba(244, 236, 221, 0.1);
+  border-color: var(--hp-ivory);
+}
+
+.hp .hp-btn--line {
+  border-color: rgba(226, 180, 95, 0.55);
+  color: var(--hp-brass);
+}
+
+.hp .hp-btn--line:hover {
+  background: var(--hp-brass);
+  color: var(--hp-ink);
+  border-color: var(--hp-brass);
+}
+
+.hp .hp-btn--velvet {
+  background: var(--hp-velvet);
+  color: var(--hp-ivory);
+}
+
+.hp .hp-btn--velvet:hover {
+  background: #a3213b;
+}
+
+.hp .hp-btn--ink {
+  border-color: rgba(42, 18, 24, 0.35);
+  color: var(--hp-ink);
+}
+
+.hp .hp-btn--ink:hover {
+  background: rgba(42, 18, 24, 0.08);
+  border-color: var(--hp-ink);
+}
+
+/* ---------- Hero ---------- */
+
+.hp-hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-items: center;
+  min-height: min(46rem, calc(100svh - 70px));
+  padding: clamp(2.5rem, 7vw, 5rem) var(--hp-pad);
+  background:
+    radial-gradient(ellipse 110% 70% at 50% -15%, rgba(140, 28, 50, 0.6), transparent 62%),
+    linear-gradient(180deg, var(--hp-stage-2), var(--hp-stage));
+}
+
+/* Curtain pleats fading out toward the stage floor. */
+.hp-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.26) 0 3px,
+    transparent 3px 44px,
+    rgba(255, 255, 255, 0.018) 44px 48px,
+    transparent 48px 88px
+  );
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, transparent 72%);
+  mask-image: linear-gradient(180deg, #000 0%, transparent 72%);
+}
+
+/* The spotlight that lands on the ticket. */
+.hp-hero::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block-start: -8%;
+  inset-inline-end: -6%;
+  width: min(60rem, 95vw);
+  aspect-ratio: 1;
+  background: radial-gradient(
+    closest-side,
+    rgba(226, 180, 95, 0.3),
+    rgba(226, 180, 95, 0.1) 55%,
+    transparent
+  );
+  pointer-events: none;
+  animation: hp-light 1.1s ease-out both;
+}
+
+.hp-hero-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  align-items: center;
+  gap: clamp(2rem, 5vw, 4.5rem);
+  width: min(100%, var(--hp-wrap));
+  margin-inline: auto;
+}
+
+.hp-hero-inner--solo {
+  grid-template-columns: minmax(0, 42rem);
+}
+
+/* The team logo. Only the height is set, so it can never be stretched. */
+.hp-logo {
+  display: block;
+  width: auto;
+  height: clamp(11rem, 24vw, 18rem);
+  transition: transform 0.25s ease;
+}
+
+.hp-hero-copy > .hp-logo {
+  margin-block-end: 1.75rem;
+}
+
+/* On the homepage the logo is a button into the team's page, with a note and an arrow that nudges toward it. */
+.hp .hp-logo-link {
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(0.75rem, 2.5vw, 1.75rem);
+  margin-block-end: 1.75rem;
+  border-radius: var(--hp-radius);
+}
+
+.hp .hp-logo-link:hover .hp-logo,
+.hp .hp-logo-link:focus-visible .hp-logo {
+  transform: scale(1.04);
+}
+
+.hp-logo-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: 15rem;
+  color: var(--hp-brass);
+  text-wrap: balance;
+  font-family: var(--hp-font-display), 'Segoe UI', serif;
+  font-size: clamp(1.1rem, 1.7vw, 1.4rem);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.hp .hp-logo-link:hover .hp-logo-hint {
+  color: #f0c777;
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+
+.hp-logo-hint-arrow {
+  flex: none;
+  width: 2.1rem;
+  height: 2.1rem;
+  animation: hp-nudge 1.1s ease-in-out infinite;
+}
+
+html[dir='rtl'] .hp-logo-hint-arrow {
+  animation-name: hp-nudge-rtl;
+}
+
+.hp-title {
+  font-size: clamp(2.7rem, 6.4vw, 5rem);
+  font-weight: 700;
+  line-height: 1.06;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+html[dir='rtl'] .hp-title {
+  line-height: 1.3;
+  letter-spacing: 0;
+}
+
+.hp-lede {
+  max-width: 34rem;
+  margin-block-start: 1.25rem;
+  font-size: 1.125rem;
+  color: rgba(244, 236, 221, 0.82);
+}
+
+.hp-cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block-start: 2rem;
+}
+
+.hp-count {
+  margin-block-start: 1.25rem;
+  font-size: 0.9375rem;
+  color: var(--hp-muted);
+}
+
+/* ---------- The ticket ---------- */
+
+.hp-ticket {
+  --notch: 13px;
+  position: relative;
+  justify-self: end;
+  width: min(100%, 26rem);
+  color: var(--hp-ink);
+  transform: rotate(var(--hp-tilt));
+  filter: drop-shadow(0 26px 38px rgba(0, 0, 0, 0.55));
+  animation: hp-drop 0.95s cubic-bezier(0.2, 0.8, 0.2, 1) 0.15s both;
+}
+
+.hp-ticket-main,
+.hp-ticket-stub {
+  background: var(--hp-paper);
+}
+
+.hp-ticket-main {
+  overflow: hidden;
+  border-radius: 10px 10px 0 0;
+  -webkit-mask:
+    radial-gradient(circle var(--notch) at 0 100%, #0000 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 100%, #0000 98%, #000) right / 51% 100% no-repeat;
+  mask:
+    radial-gradient(circle var(--notch) at 0 100%, #0000 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 100%, #0000 98%, #000) right / 51% 100% no-repeat;
+}
+
+.hp-ticket-stub {
+  position: relative;
+  display: grid;
+  gap: 1rem;
+  padding: 1.25rem 1.5rem 1.5rem;
+  border-radius: 0 0 10px 10px;
+  -webkit-mask:
+    radial-gradient(circle var(--notch) at 0 0, #0000 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 0, #0000 98%, #000) right / 51% 100% no-repeat;
+  mask:
+    radial-gradient(circle var(--notch) at 0 0, #0000 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 0, #0000 98%, #000) right / 51% 100% no-repeat;
+}
+
+/* The tear line between ticket and stub. */
+.hp-ticket-stub::before {
+  content: '';
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: calc(var(--notch) + 6px);
+  border-block-start: 2px dashed rgba(42, 18, 24, 0.3);
+}
+
+.hp-ticket-poster {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background: var(--hp-velvet-deep);
+}
+
+.hp-ticket-poster img,
+.hp-ticket-poster .hp-poster-fallback {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.hp .hp-ticket-badge {
+  position: absolute;
+  inset-block-start: 0.75rem;
+  inset-inline-start: 0.75rem;
+  padding: 0.2rem 0.75rem;
+  border-radius: 999px;
+  background: var(--hp-stage);
+  color: var(--hp-brass);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.hp-ticket-body {
+  padding: 1.25rem 1.5rem 1.75rem;
+}
+
+.hp-ticket-title {
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--hp-ink);
+}
+
+html[dir='rtl'] .hp-ticket-title {
+  line-height: 1.4;
+}
+
+.hp-ticket-meta {
+  display: grid;
+  gap: 0.3rem;
+  margin-block-start: 0.75rem;
+  font-size: 0.9375rem;
+  color: var(--hp-ink-soft);
+}
+
+.hp-ticket-meta li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.hp-ticket-meta svg {
+  flex: none;
+  color: var(--hp-velvet);
+}
+
+.hp-ticket-facts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.hp-ticket-date {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.hp-ticket-day {
+  font-family: var(--hp-font-display), serif;
+  font-size: 3rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--hp-velvet);
+}
+
+.hp-ticket-month {
+  display: grid;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.hp-ticket-weekday,
+.hp-ticket-from {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--hp-ink-soft);
+}
+
+.hp-ticket-tba {
+  font-weight: 600;
+  color: var(--hp-velvet);
+}
+
+.hp-ticket-price {
+  text-align: end;
+  line-height: 1.3;
+}
+
+.hp-ticket-amount {
+  display: block;
+  font-family: var(--hp-font-display), serif;
+  font-size: 1.375rem;
+  font-weight: 700;
+}
+
+.hp-ticket-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 0.6rem;
+}
+
+.hp-ticket-soldout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.875rem;
+  border-radius: var(--hp-radius);
+  background: rgba(42, 18, 24, 0.1);
+  color: var(--hp-ink-soft);
+  font-weight: 600;
+}
+
+.hp-ticket--skeleton {
+  aspect-ratio: 26 / 30;
+  border-radius: 10px;
+  background: rgba(239, 227, 204, 0.1);
+  filter: none;
+  animation: hp-pulse 1.4s ease-in-out infinite;
+}
+
+.hp-poster-fallback {
+  background:
+    radial-gradient(circle at 30% 20%, rgba(226, 180, 95, 0.25), transparent 55%),
+    linear-gradient(135deg, var(--hp-velvet), var(--hp-velvet-deep));
+}
+
+/* ---------- Sections ---------- */
+
+.hp-section {
+  padding: clamp(3rem, 8vw, 5.5rem) var(--hp-pad);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34rem;
+}
+
+.hp-section--history {
+  background: linear-gradient(180deg, var(--hp-stage-3), var(--hp-stage));
+  border-block-start: 1px solid var(--hp-line);
+}
+
+.hp-wrap {
+  width: min(100%, var(--hp-wrap));
+  margin-inline: auto;
+}
+
+.hp-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  margin-block-end: 1.75rem;
+}
+
+.hp-h2 {
+  font-size: clamp(1.75rem, 3.4vw, 2.5rem);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+html[dir='rtl'] .hp-h2 {
+  line-height: 1.4;
+}
+
+.hp .hp-link {
+  color: var(--hp-brass);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+.hp .hp-link:hover {
+  color: #f0c777;
+}
+
+/* ---------- The program ---------- */
+
+.hp-shows {
+  border-block-start: 1px solid var(--hp-line);
+}
+
+.hp-show {
+  position: relative;
+  display: grid;
+  /* date | poster | title and venue | price | booking button. The last two are placed by column below. */
+  grid-template-columns: 4rem 6rem minmax(0, 1fr) 8rem 8.5rem;
+  align-items: center;
+  gap: 1rem 1.5rem;
+  padding: 1.1rem 0.75rem;
+  border-block-end: 1px solid var(--hp-line);
+  transition: background-color 0.2s ease;
+}
+
+.hp-show:hover {
+  background: rgba(244, 236, 221, 0.045);
+}
+
+.hp-show-date {
+  display: grid;
+  justify-items: center;
+  line-height: 1.15;
+  text-align: center;
+}
+
+.hp-show-day {
+  font-family: var(--hp-font-display), serif;
+  font-size: 2.25rem;
+  font-weight: 700;
+  color: var(--hp-brass);
+}
+
+.hp-show-month {
+  font-size: 0.875rem;
+  color: var(--hp-muted);
+}
+
+.hp-show-date--tba {
+  font-size: 0.875rem;
+  color: var(--hp-muted);
+}
+
+.hp-show-poster {
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--hp-velvet-deep);
+}
+
+.hp-show-poster img,
+.hp-show-poster .hp-poster-fallback {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.hp-show-title {
+  font-size: 1.375rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+html[dir='rtl'] .hp-show-title {
+  line-height: 1.45;
+}
+
+/* Stretched link: the whole row opens the event page. */
+.hp .hp-show-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.hp-show-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 1.25rem;
+  margin-block-start: 0.35rem;
+  font-size: 0.9375rem;
+  color: var(--hp-muted);
+}
+
+.hp-show-meta li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.hp-show-meta svg {
+  flex: none;
+  color: var(--hp-brass);
+}
+
+/* On wide screens the price and button are direct grid cells of the row. */
+.hp-show-foot {
+  display: contents;
+}
+
+.hp-show-price {
+  grid-column: 4;
+  display: grid;
+  justify-items: end;
+  gap: 0.1rem;
+  line-height: 1.3;
+  text-align: end;
+}
+
+.hp-show-from {
+  font-size: 0.8125rem;
+  color: var(--hp-muted);
+}
+
+.hp-show-amount {
+  font-weight: 600;
+}
+
+.hp .hp-show-book {
+  position: relative;
+  z-index: 1;
+  grid-column: 5;
+  min-height: 2.5rem;
+  padding-inline: 1.1rem;
+  white-space: nowrap;
+}
+
+.hp-chip {
+  display: inline-block;
+  margin-block-start: 0.2rem;
+  padding: 0.05rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.hp-chip--low {
+  background: rgba(226, 180, 95, 0.16);
+  color: var(--hp-brass);
+}
+
+.hp-chip--out {
+  background: rgba(244, 236, 221, 0.12);
+  color: var(--hp-muted);
+}
+
+/* Loading placeholders */
+.hp-skeleton {
+  display: block;
+  border-radius: 4px;
+  background: rgba(244, 236, 221, 0.09);
+  animation: hp-pulse 1.4s ease-in-out infinite;
+}
+
+.hp-skeleton--date {
+  width: 3rem;
+  height: 3rem;
+  justify-self: center;
+}
+
+.hp-skeleton--poster {
+  aspect-ratio: 3 / 2;
+}
+
+.hp-skeleton--text {
+  height: 2.5rem;
+  width: min(100%, 24rem);
+  grid-column: span 2;
+}
+
+.hp-notice {
+  display: grid;
+  justify-items: start;
+  gap: 0.9rem;
+  padding: 1.75rem;
+  border: 1px solid var(--hp-line);
+  border-radius: var(--hp-radius);
+  color: rgba(244, 236, 221, 0.85);
+}
+
+.hp-notice-title {
+  font-size: 1.375rem;
+  font-weight: 600;
+  color: var(--hp-ivory);
+}
+
+/* ---------- Tarallay team events: every poster shown whole ---------- */
+
+.hp-section-sub {
+  max-width: 34rem;
+  margin-block-start: 0.4rem;
+  color: var(--hp-muted);
+}
+
+.hp-history-nav {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.hp .hp-round-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 1px solid rgba(226, 180, 95, 0.55);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--hp-brass);
+  font-size: 1.25rem;
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+.hp .hp-round-btn:hover {
+  background: var(--hp-brass);
+  color: var(--hp-ink);
+}
+
+.hp-history {
+  --hp-poster-h: clamp(17rem, 34vw, 25rem);
+  display: flex;
+  align-items: flex-start;
+  gap: 1.75rem;
+  padding: 0.5rem 4px 1.5rem;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(226, 180, 95, 0.6) transparent;
+}
+
+.hp-history-item {
+  flex: none;
+  max-width: calc(100vw - 2 * var(--hp-pad));
+  scroll-snap-align: start;
+}
+
+.hp-history-link {
+  display: grid;
+  justify-items: start;
+  gap: 0.9rem;
+}
+
+/* Height is fixed and the width follows the picture; contain means nothing is ever cropped. */
+.hp .hp-history-img {
+  display: block;
+  width: auto;
+  height: var(--hp-poster-h);
+  min-width: 10rem;
+  max-width: calc(100vw - 2 * var(--hp-pad));
+  object-fit: contain;
+  border-radius: 4px;
+  background: var(--hp-velvet-deep);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.45);
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.hp .hp-history-img.hp-poster-fallback {
+  width: calc(var(--hp-poster-h) * 0.72);
+}
+
+.hp-history-link:hover .hp-history-img {
+  transform: translateY(-4px);
+  box-shadow: 0 20px 36px rgba(0, 0, 0, 0.55);
+}
+
+/* Zero width with a full minimum keeps long venue names from widening the poster's column. */
+.hp-history-caption {
+  display: grid;
+  gap: 0.1rem;
+  width: 0;
+  min-width: 100%;
+}
+
+.hp-history-title {
+  font-family: var(--hp-font-display), serif;
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+html[dir='rtl'] .hp-history-title {
+  line-height: 1.5;
+}
+
+.hp-history-link:hover .hp-history-title {
+  color: var(--hp-brass);
+}
+
+.hp-history-meta {
+  font-size: 0.9375rem;
+  color: var(--hp-muted);
+}
+
+.hp-history-item--skeleton {
+  width: 14rem;
+  height: var(--hp-poster-h);
+  border-radius: 4px;
+  background: rgba(244, 236, 221, 0.09);
+  animation: hp-pulse 1.4s ease-in-out infinite;
+}
+
+/* ---------- Steps ---------- */
+
+.hp-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-block-start: 2.5rem;
+}
+
+.hp-step {
+  padding-inline: 1.5rem;
+  border-inline-start: 1px solid var(--hp-line);
+}
+
+.hp-step:first-child {
+  padding-inline-start: 0;
+  border-inline-start: 0;
+}
+
+.hp-step:last-child {
+  padding-inline-end: 0;
+}
+
+.hp-step-num {
+  display: block;
+  font-family: var(--hp-font-display), serif;
+  font-size: 3.25rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--hp-brass);
+}
+
+.hp-step-title {
+  margin-block: 0.9rem 0.4rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.hp-step p {
+  font-size: 0.975rem;
+  color: var(--hp-muted);
+}
+
+/* ---------- Organizer band ---------- */
+
+.hp-band {
+  padding: clamp(2.5rem, 6vw, 4rem) var(--hp-pad);
+  background: linear-gradient(115deg, var(--hp-velvet-deep), var(--hp-velvet));
+}
+
+.hp-band-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem 2.5rem;
+  width: min(100%, var(--hp-wrap));
+  margin-inline: auto;
+}
+
+.hp-band p {
+  max-width: 34rem;
+  margin-block-start: 0.5rem;
+  color: rgba(244, 236, 221, 0.88);
+}
+
+/* ---------- Motion: one entrance, on load ---------- */
+
+@keyframes hp-light {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes hp-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-1.5rem) rotate(calc(var(--hp-tilt) * 2.4));
+  }
+  to {
+    opacity: 1;
+    transform: rotate(var(--hp-tilt));
+  }
+}
+
+/* The arrow points at the logo and keeps nudging toward it. */
+@keyframes hp-nudge {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(-0.75rem); }
+}
+
+@keyframes hp-nudge-rtl {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(0.75rem); }
+}
+
+@keyframes hp-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hp *,
+  .hp *::before,
+  .hp *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ---------- Smaller screens ---------- */
+
+@media (max-width: 62rem) {
+  .hp-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 2.5rem;
+  }
+
+  .hp-step:nth-child(odd) {
+    padding-inline-start: 0;
+    border-inline-start: 0;
+  }
+
+  .hp-step:nth-child(even) {
+    padding-inline-end: 0;
+  }
+}
+
+@media (max-width: 56rem) {
+  .hp-hero {
+    min-height: 0;
+  }
+
+  .hp-hero-inner {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hp-ticket {
+    justify-self: center;
+  }
+
+  .hp-hero::after {
+    inset-inline-end: -30%;
+    inset-block-start: 20%;
+  }
+}
+
+@media (max-width: 44rem) {
+  .hp-show {
+    grid-template-columns: 3.5rem minmax(0, 1fr);
+    grid-template-areas:
+      'date info'
+      '. foot';
+    align-items: start;
+  }
+
+  .hp-show-date { grid-area: date; }
+  .hp-show-poster { display: none; }
+  .hp-show-info { grid-area: info; }
+
+  .hp-show-foot {
+    grid-area: foot;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .hp-show-price {
+    grid-column: auto;
+    justify-items: start;
+    text-align: start;
+  }
+
+  .hp .hp-show-book {
+    grid-column: auto;
+  }
+
+  .hp-skeleton--text {
+    grid-column: auto;
+  }
+
+  .hp-steps {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
+  }
+
+  .hp-step,
+  .hp-step:nth-child(odd),
+  .hp-step:nth-child(even) {
+    padding: 1.5rem 0;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--hp-line);
+  }
+
+  .hp-step:first-child {
+    border-block-start: 0;
+    padding-block-start: 0;
+  }
+
+  .hp-cta .hp-btn {
+    flex: 1 1 100%;
+  }
+}

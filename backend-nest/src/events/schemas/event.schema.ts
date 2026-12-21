@@ -111,6 +111,10 @@ export class Event {
     @Prop({ default: false })
     reapprovalPending: boolean;
 
+    // Marks a play by the theater team itself. Admins set it; the homepage lists these as the team's history.
+    @Prop({ default: false })
+    tarallayHistory: boolean;
+
     @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Theater', default: null })
     theater: Theater | MongooseSchema.Types.ObjectId;
 
